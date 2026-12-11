@@ -3,10 +3,10 @@
 Tài liệu hướng dẫn và mã nguồn mẫu tích hợp hệ thống giao dịch chứng khoán của SSI (Saigon Securities Incorporation) qua **SSI FastConnect API**.
 
 ### Ngôn ngữ hỗ trợ
-- [x] **Go** (bao gồm các mẫu từ Sample 01 đến 19)
-- [x] **Python** (bao gồm các mẫu từ Sample 01 đến 19, cả phiên bản đồng bộ - synchronous và bất đồng bộ - asynchronous)
-- [x] **Node.js** (bao gồm các mẫu từ Sample 01 đến 19)
-- [x] **.NET** (bao gồm các mẫu từ Sample 01 đến 19)
+- [x] **Go** (bao gồm các mẫu từ Sample 01 đến 23)
+- [x] **Python** (bao gồm các mẫu từ Sample 01 đến 23, cả phiên bản đồng bộ - synchronous và bất đồng bộ - asynchronous; riêng Sample 23 chỉ có bản đồng bộ)
+- [x] **Node.js** (bao gồm các mẫu từ Sample 01 đến 23)
+- [x] **.NET** (bao gồm các mẫu từ Sample 01 đến 23)
 
 ## Mục lục
 - [Giới thiệu](#giới-thiệu)
@@ -62,18 +62,24 @@ Dưới đây là chi tiết các mẫu kiểm thử tương ứng theo từng n
 | **11** | WebSocket Giao dịch | `sample_11_websocket_trading.go` | `sample_11_websocket_trading.py`<br>`sample_11_websocket_trading_async.py` | `sample_11_websocket_trading.js` | `Sample11WebsocketTrading.cs` | Lắng nghe các thay đổi tức thời về trạng thái khớp lệnh và danh mục tài sản của người dùng. |
 | **12** | Chiến thuật MA Cross | `sample_12_ma_cross_auto_trade.go` | `sample_12_ma_cross_auto_trade.py`<br>`sample_12_ma_cross_auto_trade_async.py` | `sample_12_ma_cross_auto_trade.js` | `Sample12MaCrossAutoTrade.cs` | Mô phỏng hệ thống tự động hóa hoàn chỉnh: Tính toán MA5/MA10, tạo tín hiệu giao dịch, kiểm tra điều kiện rủi ro, đặt lệnh và theo dõi. |
 | **13** | Lệnh điều kiện (FCO) | `sample_13_fco_order.go` | `sample_13_fco_order.py`<br>`sample_13_fco_order_async.py` | `sample_13_fco_order.js` | `Sample13FcoOrder.cs` | Đặt và quản lý toàn bộ các loại lệnh điều kiện FCO (GTD, Stop, Stop Limit, Trailing Stop, Trailing Stop Limit, OCO, Bull Bear, truy vấn & hủy lệnh FCO). |
-| **14** | Đặt/hủy lệnh hàng loạt (Batch) | `sample_14_batch_orders.go` | `sample_14_batch_orders.py`<br>`sample_14_batch_orders_async.py` | `sample_14_batch_orders.js` | `Sample14BatchOrders.cs` | Đặt và hủy nhiều lệnh trong một request (`POST`/`DELETE /order/batch`), xử lý kết quả từng lệnh, giới hạn `max_batch_orders` và idempotency key (`client_request_id`). |
-| **15** | Vị thế & sức mua (Positions, PPMMR) | `sample_15_positions_ppmmr.go` | `sample_15_positions_ppmmr.py`<br>`sample_15_positions_ppmmr_async.py` | `sample_15_positions_ppmmr.js` | `Sample15PositionsPpmmr.cs` | Truy vấn vị thế (SL bán/mua về T+1, T+2), sức mua và tỷ lệ ký quỹ PPMMR (giá trị mua/bán T0/T1/T2), sức mua/bán tối đa. |
-| **16** | WebSocket nâng cao | `sample_16_streaming_advanced.go` | `sample_16_streaming_advanced.py`<br>`sample_16_streaming_advanced_async.py` | `sample_16_streaming_advanced.js` | `Sample16StreamingAdvanced.cs` | Đăng ký theo sàn/chỉ số (board, index), sự kiện kết nối (connected/reconnected/disconnected), `list_subscription`, hủy đăng ký, sự kiện lệnh và khớp lệnh. |
-| **17** | WebSocket đặt lệnh | `sample_17_trading_ws.go` | `sample_17_trading_ws.py`<br>`sample_17_trading_ws_async.py` | `sample_17_trading_ws.js` | `Sample17TradingWs.cs` | Đặt/hủy lệnh và truy vấn vị thế, sổ lệnh qua Trading WebSocket. |
-| **18** | Xử lý lỗi & rate limit | `sample_18_error_handling.go` | `sample_18_error_handling.py`<br>`sample_18_error_handling_async.py` | `sample_18_error_handling.js` | `Sample18ErrorHandling.cs` | Phân loại lỗi (rate limit, phải xác thực lại, validation, trùng request, mã lỗi server), đọc `retry_after_ms`, timeout tính bằng ms, không in thông tin bí mật. |
+| **14** | Đặt/hủy lệnh hàng loạt (Batch) | `sample_14_batch_orders.go` | `sample_14_batch_orders.py`<br>`sample_14_batch_orders_async.py` | `sample_14_batch_orders.js` | `Sample14BatchOrders.cs` | Đặt 3 lệnh LO mua SSI tại giá sàn (lấy từ master data) trong một request, đọc kết quả từng lệnh rồi hủy cả lô (`POST`/`DELETE /order/batch`). Mỗi lệnh có `client_request_id` riêng (idempotency). Gửi lệnh THẬT. |
+| **15** | Vị thế & sức mua (Positions, PPMMR) | `sample_15_positions_ppmmr.go` | `sample_15_positions_ppmmr.py`<br>`sample_15_positions_ppmmr_async.py` | `sample_15_positions_ppmmr.js` | `Sample15PositionsPpmmr.cs` | Xem vị thế cổ phiếu (SL chờ về T1/T2, cả mua và bán), sức mua và tỷ lệ ký quỹ PPMMR (tiền mua/bán T0/T1/T2); thêm vị thế và PPMMR phái sinh nếu có `derivative_account`. Chỉ đọc. |
+| **16** | WebSocket nâng cao | `sample_16_streaming_advanced.go` | `sample_16_streaming_advanced.py`<br>`sample_16_streaming_advanced_async.py` | `sample_16_streaming_advanced.js` | `Sample16StreamingAdvanced.cs` | Quản lý subscription trên một kết nối streaming dữ liệu thị trường: theo dõi kết nối, subscribe cả sàn HNX (board) và rổ VN30 (index), nghe 30 giây (chỉ đếm message), `list_subscription`, hủy từng phần rồi hủy tất cả. Không cần OTP hay tài khoản. |
+| **17** | WebSocket đặt lệnh | `sample_17_trading_ws.go` | `sample_17_trading_ws.py`<br>`sample_17_trading_ws_async.py` | `sample_17_trading_ws.js` | `Sample17TradingWs.cs` | Đặt rồi hủy 1 lệnh LO mua SSI tại giá sàn qua Trading WebSocket, sau đó truy vấn vị thế và sổ lệnh. Gửi lệnh THẬT (Python/Go hỏi gõ `YES`; Node.js mặc định chỉ đọc, chỉ gửi khi `TRADING_WS_PLACE=1`). .NET chỉ đọc: truy vấn và nghe sự kiện lệnh, không đặt/hủy. |
+| **18** | Xử lý lỗi & rate limit | `sample_18_error_handling.go` | `sample_18_error_handling.py`<br>`sample_18_error_handling_async.py` | `sample_18_error_handling.js` | `Sample18ErrorHandling.cs` | Bắt đúng loại lỗi của SDK khi gọi API đọc (market data): `RateLimitError` (đọc `retry_after_ms`), `ValidationError`, `ForbiddenError` (403, đặt trước `AuthenticationError`), `AuthenticationError`, `APIError`. Không đặt lệnh, không in headers/body/cấu hình. |
 | **19** | Sự kiện doanh nghiệp (Corporate actions) | `sample_19_corporate_actions.go` | `sample_19_corporate_actions.py`<br>`sample_19_corporate_actions_async.py` | `sample_19_corporate_actions.js` | `Sample19CorporateActions.cs` | Xem cổ tức, cổ phiếu thưởng, quyền mua của hôm nay hoặc một khoảng ngày trong quá khứ (tối đa 5 ngày mỗi lần gọi), lọc theo mã và ngôn ngữ. Chỉ đọc dữ liệu. |
+| **20** | Chữ ký Trading WebSocket (SDK 3.4.2) | `sample_20_trading_ws_signature.go` | `sample_20_trading_ws_signature.py`<br>`sample_20_trading_ws_signature_async.py` | `sample_20_trading_ws_signature.js` | `Sample20TradingWsSignature.cs` | `signature_encoding` (auto/hex/base64) và cách đọc lỗi chữ ký 401006/401008/401013 bằng frame lỗi giả. Không dùng mạng, không cần `config.json`, không ký, không đặt lệnh. |
+| **21** | Tải file OHLC Parquet (SDK 3.4.2) | `sample_21_ohlc_file_download.go` | `sample_21_ohlc_file_download.py`<br>`sample_21_ohlc_file_download_async.py` | `sample_21_ohlc_file_download.js` | `Sample21OhlcFileDownload.cs` | Tải lịch sử OHLC dạng file Parquet vào thư mục tạm bằng `download_ohlc_by_date` (1m, 15m) và `download_ohlc_daily_history` (1d); in tên file, kỳ phủ, kích thước, `already_existed` (gọi lại không tải lại). Gọi API thật, cần `config.json` và token (không cần OTP). Chưa kiểm với server thật. |
+| **22** | `subscribe_with_ack` (SDK 3.4.2) | `sample_22_subscribe_with_ack.go` | `sample_22_subscribe_with_ack.py`<br>`sample_22_subscribe_with_ack_async.py` | `sample_22_subscribe_with_ack.js` | `Sample22SubscribeWithAck.cs` | Kết nối Trading WebSocket thật, `subscribe_order_events_with_ack` cho tài khoản `equity_account`, chờ ack và in `status`/`subscribed`/`partial`/`rejected`/`unparsed`, rồi unsubscribe và đóng. Chỉ đọc, không đặt lệnh. Cần `config.json` và token có scope trading WS. Chưa kiểm với server thật. |
+| **23** | Topic filter dạng danh sách mã (SDK 3.4.2) | `sample_23_topic_filter_list.go` | `sample_23_topic_filter_list.py` (chỉ bản đồng bộ) | `sample_23_topic_filter_list.js` | `Sample23TopicFilterList.cs` | Dựng topic dạng danh sách mã nối bằng `-` (ví dụ `trade.SSI-VND-HPG@tick`, tối đa 100 mã khác nhau) bằng `build_topic` / `build_topics`. Hàm thuần, không dùng mạng, không cần `config.json`. |
+
+Sample 01-19, 21 và 22 gọi API thật và cần `config.json`. Sample 20 và 23 không dùng mạng và không cần `config.json` (xem [Lưu ý quan trọng](#lưu-ý-quan-trọng)).
 
 ---
 
 ## Hướng dẫn cấu hình
 
-Trước khi vận hành bất kỳ mẫu kiểm thử nào, bạn cần điền thông tin tài khoản được cấp từ hệ thống SSI FastConnect vào phần cấu hình.
+Trước khi chạy các mẫu gọi API thật (01-19, 21, 22), bạn cần điền thông tin tài khoản được cấp từ hệ thống SSI FastConnect vào phần cấu hình. Sample 20 và 23 không cần bước này.
 
 ### Cách 1: Sử dụng tệp `config.json` chung (Khuyến nghị)
 Tất cả các ngôn ngữ (Python, .NET, Node.js, Go) đều được thiết lập tự động đọc thông số từ tệp `config.json` đặt tại **thư mục gốc** của dự án (`ssi-fastconnect-v3-tutorials/config.json`).
@@ -198,6 +204,22 @@ python sample_18_error_handling_async.py
 # Sample 19 — Sự kiện doanh nghiệp (Corporate actions)
 python sample_19_corporate_actions.py
 python sample_19_corporate_actions_async.py
+
+# Sample 20-23 (SDK >= 3.4.2)
+# Sample 20 — Trading WS signature_encoding, lỗi chữ ký (không mạng, không cần config.json, không đặt lệnh)
+python sample_20_trading_ws_signature.py
+python sample_20_trading_ws_signature_async.py
+
+# Sample 21 — Tải file OHLC Parquet vào thư mục tạm (gọi API thật, cần config.json)
+python sample_21_ohlc_file_download.py
+python sample_21_ohlc_file_download_async.py
+
+# Sample 22 — subscribe_order_events_with_ack (Trading WS thật, chỉ đọc)
+python sample_22_subscribe_with_ack.py
+python sample_22_subscribe_with_ack_async.py
+
+# Sample 23 — Topic filter dạng danh sách mã (hàm thuần, không mạng; chỉ bản đồng bộ)
+python sample_23_topic_filter_list.py
 ```
 
 ### 2. .NET
@@ -223,6 +245,12 @@ dotnet run -- 16    # Sample 16 — WebSocket nâng cao
 dotnet run -- 17    # Sample 17 — Trading WebSocket
 dotnet run -- 18    # Sample 18 — Xử lý lỗi & rate limit
 dotnet run -- 19    # Sample 19 — Sự kiện doanh nghiệp (Corporate actions)
+
+# Sample 20-23 (SDK >= 3.4.2)
+dotnet run -- 20    # Sample 20 — Trading WS SignatureEncoding, lỗi chữ ký (không mạng, không đặt lệnh)
+dotnet run -- 21    # Sample 21 — Tải file OHLC Parquet vào thư mục tạm (gọi API thật, cần config.json)
+dotnet run -- 22    # Sample 22 — subscribe-with-ack, Trading WS thật, chỉ đọc
+dotnet run -- 23    # Sample 23 — Topic filter dạng danh sách mã (hàm thuần, không mạng)
 ```
 
 ### 3. Node.js
@@ -249,6 +277,12 @@ npm run sample:16   # Sample 16 — WebSocket nâng cao
 npm run sample:17   # Sample 17 — Trading WebSocket
 npm run sample:18   # Sample 18 — Xử lý lỗi & rate limit
 npm run sample:19   # Sample 19 — Sự kiện doanh nghiệp (Corporate actions)
+
+# Sample 20-23 (SDK >= 3.4.2)
+npm run sample:20   # Sample 20 — Chữ ký trading WebSocket 401006/401008/401013 (không mạng, không gửi lệnh)
+npm run sample:21   # Sample 21 — Tải file OHLC Parquet vào thư mục tạm (gọi API thật, cần config.json)
+npm run sample:22   # Sample 22 — subscribeOrderEventsWithAck (Trading WS thật, chỉ đọc)
+npm run sample:23   # Sample 23 — Topic danh sách mã buildTopic/buildTopics (hàm thuần, không mạng)
 
 # Hoặc chạy trực tiếp bằng Node:
 node sample_01_auth.js
@@ -277,6 +311,12 @@ go run sample_16_streaming_advanced.go  # Sample 16 — WebSocket nâng cao
 go run sample_17_trading_ws.go          # Sample 17 — Trading WebSocket
 go run sample_18_error_handling.go      # Sample 18 — Xử lý lỗi & rate limit
 go run sample_19_corporate_actions.go   # Sample 19 — Sự kiện doanh nghiệp (Corporate actions)
+
+# Sample 20-23 (SDK >= 3.4.2)
+go run sample_20_trading_ws_signature.go # Sample 20 — Chữ ký trading WebSocket, lỗi 401006/401008/401013 (không mạng, không đặt lệnh)
+go run sample_21_ohlc_file_download.go  # Sample 21 — Tải file OHLC Parquet vào thư mục tạm (gọi API thật, cần config.json)
+go run sample_22_subscribe_with_ack.go  # Sample 22 — SubscribeOrderEventsWithAck (Trading WS thật, chỉ đọc)
+go run sample_23_topic_filter_list.go   # Sample 23 — Topic filter dạng danh sách mã (hàm thuần, không mạng)
 ```
 
 ---
@@ -301,6 +341,15 @@ Luồng xử lý tự động liên tục được kiểm soát bởi chiến th
 * **Cơ chế tái kết nối (Reconnect):** Các tệp mẫu WebSocket (`sample_10`, `sample_11`) tích hợp sẵn cơ chế Exponential Backoff để tự động thiết lập lại kết nối khi đường truyền mạng gặp sự cố ngắt quãng.
 * **Thời gian hết hạn của token:** Access Token mặc định có thời hạn sử dụng hữu hạn. Sử dụng `auth_helper` sẽ giúp mã nguồn của bạn hoạt động ổn định trong thời gian dài mà không bị gián đoạn do lỗi hết hạn phiên làm việc.
 * **SDK 3.3.0 — thời gian tính bằng mili giây:** mọi tham số thời gian của SDK đều có hậu tố `Ms`/`_ms` (ví dụ `timeout_ms=30_000`, `poll_interval_ms=5_000`). Tên cũ tính bằng giây đã bị xóa và sẽ báo lỗi.
-* **Sample 14, 17 gửi lệnh thật:** các mẫu đặt lệnh dùng giá xa thị trường để lệnh nằm chờ, nhưng vẫn là lệnh thật trên tài khoản đã cấu hình. Kiểm tra kỹ mã tài khoản, mã chứng khoán, giá và khối lượng trước khi chạy.
+* **Sample 14, 17 gửi lệnh thật:** các mẫu đặt lệnh dùng giá sàn (xa thị trường) để lệnh nằm chờ rồi hủy, nhưng vẫn là lệnh thật trên tài khoản đã cấu hình. Kiểm tra kỹ mã tài khoản, mã chứng khoán, giá và khối lượng trước khi chạy. Sample 14: Python, Go, .NET hỏi gõ `YES`; Node.js không hỏi, gửi lệnh ngay khi chạy. Sample 17: Python, Go hỏi gõ `YES`; Node.js mặc định chỉ đọc (chỉ gửi lệnh khi đặt `TRADING_WS_PLACE=1`) và không hỏi `YES` khi bật; .NET chỉ đọc.
+* **Sample 01-19, 21 và 22 cần credential thật:** các mẫu này đọc `config.json` (hoặc config riêng của từng ngôn ngữ) và gọi API thật, nhiều mẫu đặt lệnh thật. Không chạy bằng tài khoản thật khi chưa được phép.
+* **Sample 20 và 23 không dùng mạng:** không cần `config.json`, credential hay token. Sample 20 chỉ dùng frame lỗi giả (không ký, không private key, không gửi lệnh); sample 23 chỉ gọi hàm thuần. Sample 21 ghi file `.parquet` vào `<thư mục tạm>/ssi_ohlc` và không tự xóa; sample 22 chỉ đọc, không đặt lệnh.
+* **Yêu cầu SDK >= 3.4.2 cho sample 20-23:** repo đã pin SDK 3.4.2 ở cả 4 ngôn ngữ:
+  * **Python:** `python/requirements.txt` có `ssi-sdk==3.4.2` (`pip install -r requirements.txt`).
+  * **Node.js:** `node/package.json` có dependency `"@ssi.developer/ssi-sdk": "3.4.2"`. `node/package-lock.json` hiện LỆCH `package.json` (còn trỏ `file:../../sdk/ssi-sdk-node`, 3.0.5): trước khi commit hoặc dùng `npm ci`, chạy `npm install --package-lock-only` (cần mạng/registry) để sinh lại lock; trước đó dùng `npm install`.
+  * **Go:** `go/go.mod` có `require github.com/SSI-Securities-Inc/ssi-sdk-go/v3 v3.4.2` nhưng vẫn giữ dòng `replace` trỏ tới SDK local (`../../sdk/ssi-sdk-go`, sửa cho đúng bố cục thư mục trên máy bạn), nên bản thực sự được build là SDK local; pin này là danh nghĩa. Muốn dùng v3.4.2 từ module proxy: `go get github.com/SSI-Securities-Inc/ssi-sdk-go/v3@v3.4.2`, bỏ dòng `replace`, rồi `go mod tidy` (cần mạng).
+  * **.NET:** `dotnet/FastConnectSamples.csproj` có `<PackageReference Include="SSIDeveloper.FastConnect.Sdk" Version="3.4.2" />`.
+* **Sample 21 và 22 chưa được kiểm với server thật:** tài liệu SDK ghi tải file OHLC và subscribe-with-ack (3.4.2) chưa kiểm với server thật, và sample chưa có lần chạy thật trong repo này. Sample 20 và 23 không xác nhận được hành vi của server (chữ ký trading WS, việc server chấp nhận topic danh sách mã). Kiểm lại trên môi trường thử nghiệm (UAT) trước khi dùng production.
+* **Sample 14-19 đã được đơn giản hóa:** mỗi sample một use case, các bước tuyến tính như sample 01-07; sample 20-23 viết cùng kiểu. Nhánh `ForbiddenError` (403) nằm ở sample 18.
 * **Quản lý rủi ro:** Luôn sử dụng môi trường giả lập (UAT/Sandbox) trước khi chính thức áp dụng các mã nguồn tự động hóa giao dịch trên tài khoản thật.
 

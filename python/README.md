@@ -1,6 +1,15 @@
 # FastConnect Python SDK Samples
 
-Bộ sample minh họa 19 kịch bản sử dụng **SSI FastConnect Python SDK** (`ssi-sdk`). Hỗ trợ cả hai phiên bản **Synchronous (đồng bộ)** và **Asynchronous (bất đồng bộ)**.
+Bộ sample minh họa 23 kịch bản sử dụng **SSI FastConnect Python SDK** (`ssi-sdk`). Hỗ trợ cả hai phiên bản **Synchronous (đồng bộ)** và **Asynchronous (bất đồng bộ)**.
+
+**Yêu cầu SDK:** `ssi-sdk==3.4.2` (pin cứng trong `requirements.txt`; sample 20-23 yêu cầu tối thiểu 3.4.2). Cần Python >= 3.10.
+
+**Cài SDK:** từ index gói mà tổ chức của bạn dùng (`PIP_INDEX_URL`), theo hướng dẫn của SDK:
+```bash
+pip install -r requirements.txt
+# hoặc
+pip install "ssi-sdk==3.4.2"
+```
 
 ## 1. Cấu hình (`config.json` / `config.py`)
 
@@ -33,11 +42,15 @@ python sample_11_websocket_trading.py   # Sample 11 — WebSocket Giao dịch
 python sample_12_ma_cross_auto_trade.py # Sample 12 — Chiến thuật MA Cross
 python sample_13_fco_order.py          # Sample 13 — Lệnh điều kiện FCO
 python sample_14_batch_orders.py       # Sample 14 — Đặt/hủy nhiều lệnh (batch)
-python sample_15_positions_ppmmr.py    # Sample 15 — Vị thế T1/T2, PPMMR, max mua/bán
-python sample_16_streaming_advanced.py # Sample 16 — Streaming nâng cao
+python sample_15_positions_ppmmr.py    # Sample 15 — Vị thế T1/T2, PPMMR
+python sample_16_streaming_advanced.py # Sample 16 — Quản lý subscription (board, index)
 python sample_17_trading_ws.py         # Sample 17 — Trading WebSocket
 python sample_18_error_handling.py     # Sample 18 — Xử lý lỗi
 python sample_19_corporate_actions.py  # Sample 19 — Sự kiện doanh nghiệp (corporate actions)
+python sample_20_trading_ws_signature.py # Sample 20 — Trading WS signature_encoding, lỗi chữ ký (không mạng, không cần config.json, không đặt lệnh)
+python sample_21_ohlc_file_download.py # Sample 21 — Tải file OHLC download_ohlc_* (gọi API thật, ghi vào thư mục tạm)
+python sample_22_subscribe_with_ack.py # Sample 22 — subscribe_order_events_with_ack (Trading WS thật, chỉ đọc)
+python sample_23_topic_filter_list.py  # Sample 23 — Topic filter dạng danh sách mã (hàm thuần, chỉ có bản sync)
 ```
 
 ### Chạy phiên bản Bất đồng bộ (Async)
@@ -61,7 +74,14 @@ python sample_16_streaming_advanced_async.py
 python sample_17_trading_ws_async.py
 python sample_18_error_handling_async.py
 python sample_19_corporate_actions_async.py
+python sample_20_trading_ws_signature_async.py
+python sample_21_ohlc_file_download_async.py
+python sample_22_subscribe_with_ack_async.py
 ```
+
+Sample 23 chỉ có bản sync (chỉ gọi hàm thuần, không có I/O để chạy async).
+
+**Sample 20 và 23 không dùng mạng và không cần `config.json`.** Sample 21 và 22 gọi API thật (cần `config.json`; sample 22 cần token có scope trading WebSocket và `equity_account`); cả hai chưa kiểm với server thật.
 
 ---
 
@@ -316,14 +336,16 @@ python sample_19_corporate_actions_async.py
 ---
 
 ## Sample 14 — Đặt / Hủy Nhiều Lệnh (Batch Orders)
-**Mục tiêu:** Gửi nhiều lệnh trong MỘT request đã ký RSA và xử lý kết quả từng lệnh.
+**Mục tiêu:** Đặt 3 lệnh LO mua SSI tại giá sàn trong MỘT request đã ký RSA, đọc kết quả từng lệnh rồi hủy cả lô. Gửi lệnh THẬT.
 
 **Luồng xử lý code:**
 1. Cảnh báo lệnh thật, yêu cầu gõ `YES`. Lệnh là LO MUA tại giá sàn (xa thị trường, chỉ nằm chờ).
-2. Dựng danh sách `BatchPlaceOrderItem`, mỗi lệnh có `client_request_id` (tối đa 20 ký tự) làm khóa idempotency; kiểm tra `<= Config.max_batch_orders` (mặc định 20).
-3. `place_batch_orders` → duyệt `BatchOrderResult` (`success`, `order_id`, `error_code`, `error_message`).
-4. `cancel_batch_orders` với `BatchCancelOrderItem` (mỗi item chỉ có MỘT trong `order_id` / `client_request_id`).
-5. Xử lý `ValidationError`, `DuplicateRequestError` (409), `APIError`.
+2. Lấy giá sàn SSI từ master data.
+3. Dựng 3 lệnh LO mua, mỗi lệnh có `client_request_id` riêng (tối đa 20 ký tự) làm khóa idempotency.
+4. `place_batch_orders` → đọc kết quả từng lệnh (`success`, `order_id`, `error_code`, `error_message`).
+5. `cancel_batch_orders` các lệnh đặt thành công (mỗi item chỉ có MỘT trong `order_id` / `client_request_id`).
+
+**Lưu ý:** tối đa `Config.max_batch_orders` lệnh mỗi batch (mặc định 20), SDK tự từ chối lô lớn hơn. 1 lệnh sai có thể làm cả batch bị từ chối; SDK không tự retry. `client_request_id` đã dùng trong ngày gây `DuplicateRequestError` (409): lệnh gốc có thể đang nằm trên sàn, kiểm tra sổ lệnh trước khi làm gì thêm. Nếu dừng giữa chừng sau khi đã đặt, vào sổ lệnh hủy tay.
 
 **File:** `python/sample_14_batch_orders.py` · `python/sample_14_batch_orders_async.py`
 
@@ -331,29 +353,30 @@ python sample_19_corporate_actions_async.py
 
 ---
 
-## Sample 15 — Vị thế, PPMMR và Max mua/bán
-**Mục tiêu:** Đọc vị thế T1/T2, sức mua / margin (PPMMR) và khối lượng mua/bán tối đa. Chỉ đọc, không đặt lệnh.
+## Sample 15 — Vị thế và PPMMR
+**Mục tiêu:** Đọc vị thế T1/T2 và sức mua / margin (PPMMR). Chỉ đọc, không đặt lệnh.
 
 **Luồng xử lý code:**
-1. `get_equity_positions`: số lượng, bán được, `t1/t2_buy_quantity` và `t1/t2_sell_quantity` (KHỐI LƯỢNG chờ về).
-2. `get_equity_ppmmr`: `buy_t0/t1/t2`, `sell_t0/t1/t2` (SỐ TIỀN chờ thanh toán), `margin_ratio`, `purchasing_power`.
+1. `get_equity_positions`: số lượng, bán được, giá vốn, `t1/t2_buy_quantity` và `t1/t2_sell_quantity`.
+2. `get_equity_ppmmr`: `purchasing_power`, `margin_ratio`, `buy_t0/t1/t2`, `sell_t0/t1/t2`.
 3. Nếu có `derivative_account` trong `config.json`: `get_derivative_positions` và `get_derivative_ppmmr`.
-4. `get_max_buy_sell` và `get_max_buy_sell_at_market_price`.
 
-Lưu ý: REST chỉ trả danh sách vị thế theo mã; dòng tổng hợp (`query_summary`) chỉ có ở trading WebSocket (sample 17).
+**Lưu ý:** `t1/t2_buy_quantity`, `t1/t2_sell_quantity` là KHỐI LƯỢNG cổ phiếu chờ về; `buy_t0/t1/t2`, `sell_t0/t1/t2` của PPMMR là SỐ TIỀN (VND). `purchasing_power` thay cho `purchase_power` (deprecated).
 
 **File:** `python/sample_15_positions_ppmmr.py` · `python/sample_15_positions_ppmmr_async.py`
 
 ---
 
-## Sample 16 — Streaming nâng cao
-**Mục tiêu:** Theo dõi kết nối và dùng các stream/callback mới của SDK 3.3.0.
+## Sample 16 — Quản lý subscription trên một kết nối streaming
+**Mục tiêu:** Theo dõi kết nối, subscribe cả sàn (board) và rổ chỉ số, xem server đang giữ topic nào rồi hủy. Chỉ dữ liệu thị trường, không cần OTP hay tài khoản.
 
 **Luồng xử lý code:**
-1. Gắn callback trước khi `connect`: `on_connection` (`connected` / `reconnected` / `disconnected` / `failed`), `on_data`, `on_market_flag`, `on_index_summary`, `on_order`, `on_order_match`, `on_portfolio`.
-2. Đọc `is_connected`, `reconnect_count`, `last_error`.
-3. Subscribe: `subscribe_trades` / `subscribe_quotes`, `subscribe_board`, `subscribe_index`, `subscribe_index_ticks`, `subscribe_index_summary`, `subscribe_session_flag`, `subscribe_candles` (chỉ `tick`, `1m`, `5m`) và `subscribe_orders` / `subscribe_positions` khi có tài khoản.
-4. `wait(timeout_ms=...)`, `list_subscription`, `unsubscribe_*`, `unsubscribe_all`.
+1. Gắn `on_connection` (`connected` / `reconnected` / `disconnected` / `failed`) và `on_data` TRƯỚC khi `connect`.
+2. `connect`, đọc `is_connected`, `reconnect_count`, `last_error`.
+3. `subscribe_board([Board.HNX])` và `subscribe_index(["VN30"])`.
+4. `wait(timeout_ms=30_000)`, chỉ đếm message.
+5. `list_subscription`.
+6. `unsubscribe_board`, rồi `unsubscribe_all`.
 
 Callback chạy trên thread/task của SDK nên sample chỉ đếm message, không in từng message.
 
@@ -362,29 +385,32 @@ Callback chạy trên thread/task của SDK nên sample chỉ đếm message, kh
 ---
 
 ## Sample 17 — Trading WebSocket
-**Mục tiêu:** Đặt/hủy lệnh và truy vấn qua WebSocket trading thay vì REST.
+**Mục tiêu:** Đặt rồi hủy 1 lệnh LO mua SSI qua WebSocket trading thay vì REST, sau đó xem vị thế và sổ lệnh. Gửi lệnh THẬT.
 
 **Lưu ý:** `trading_ws` / `async_trading_ws` import trực tiếp từ `ssi_sdk`; `Trading`/`Stream` không tự kết nối trading WebSocket. Token cần scope `tradingws:*`, thiếu scope server trả 403.
 
 **Luồng xử lý code:**
-1. Cảnh báo lệnh thật, yêu cầu gõ `YES`. Kết nối `trading_ws(auth)` / `async_trading_ws(auth)`.
-2. Gắn `client.on_event`, `subscribe_order_events(account)`.
-3. `place_order` (LO MUA tại giá sàn, nhận ack `PD`) rồi `cancel_order`.
-4. `query_position(query_summary=True)` và `query_order_book`.
-5. Đọc `client.rate_limit`; bắt `TradingWSError` (`status`, `error_code`, `server_message`); luôn `close()`.
+1. Cảnh báo lệnh thật, yêu cầu gõ `YES`.
+2. Lấy giá sàn SSI từ master data.
+3. Kết nối `trading_ws(auth)` / `async_trading_ws(auth)`.
+4. `place_order` (LO MUA 100 SSI tại giá sàn, nhận ack `PD`), chờ 2 giây, `cancel_order` (cần `order_id` trong ack; thiếu thì bỏ qua bước hủy và in cảnh báo).
+5. `query_position` và `query_order_book` (`from_date`/`to_date` = hôm nay, dạng `YYYY/MM/DD`; chỉ in status và số phần tử).
+6. Bắt `TradingWSError` (`status`, `error_code`, `server_message`); luôn `close()`.
 
 **File:** `python/sample_17_trading_ws.py` · `python/sample_17_trading_ws_async.py`
 
 ---
 
 ## Sample 18 — Xử lý lỗi
-**Mục tiêu:** Bắt đúng loại exception và phản ứng phù hợp.
+**Mục tiêu:** Bắt đúng loại exception của SDK khi gọi API đọc (market data) và đọc `retry_after_ms`. Không đặt lệnh, không gọi endpoint tài khoản.
 
 **Luồng xử lý code:**
-1. Phần A (offline): cấu hình theo `*_ms`; tên cũ báo `TypeError`.
-2. Phần B (offline): hướng xử lý cho `RateLimitError` (`retry_after_ms`), `ValidationError`, `DuplicateRequestError`, `APIError` (`code` so với `ServerErrorCode.from_value`), `SmartOTPPendingError`, `SmartOTPRejectedError`, `ReauthenticationRequired`.
-3. Phần C (gọi API đọc): retry có kiểm soát theo `retry_after_ms` (chỉ request GET, không bao giờ cho đặt/hủy lệnh), bắt `ValidationError` của nến tuần.
-4. Không in `headers`, `response_body` hay cấu hình.
+1. `get_master_data()`: một API đọc hợp lệ.
+2. `get_corporate_actions(language="xx")`: `language` ngoài `"vn"`/`"en"` bị SDK từ chối tại client (`ValidationError`, chưa gửi request).
+3. Một khối `try/except`, lớp con trước lớp cha: `RateLimitError` (đọc `retry_after_ms`), `ValidationError`, `ForbiddenError` (403, con của `AuthenticationError` nên đứng trước), `AuthenticationError`, `APIError`, `SSIError`.
+4. Chỉ in message / code / status, không in `headers`, `response_body`, cấu hình hay token.
+
+**Lưu ý:** SDK tự chờ `Retry-After` và thử lại GET tối đa 3 lần; `RateLimitError` tới được code nghĩa là SDK đã bỏ cuộc, hãy đọc `retry_after_ms`, chờ rồi chạy lại. Lệnh đặt/hủy không bao giờ được SDK tự retry; `DuplicateRequestError` (409) nghĩa là lệnh gốc có thể đang nằm trên sàn, tra sổ lệnh, đừng gửi lại.
 
 **File:** `python/sample_18_error_handling.py` · `python/sample_18_error_handling_async.py`
 
@@ -399,9 +425,84 @@ Callback chạy trên thread/task của SDK nên sample chỉ đếm message, kh
 1. `get_corporate_actions()`: sự kiện của hôm nay (theo ngày máy bạn).
 2. `get_corporate_actions_historical(from_date, to_date)`: 5 ngày gần nhất.
 3. Lọc `symbol="SSI"`, `language="en"`.
-4. Khoảng 30 ngày bị SDK từ chối bằng `ValidationError` trước khi gọi server; chia khoảng ngày thành các đoạn <= 5 ngày để lấy dài hơn.
+
+Mỗi bước in tổng số sự kiện và tối đa 5 dòng đầu.
 
 **File:** `python/sample_19_corporate_actions.py` · `python/sample_19_corporate_actions_async.py`
+
+---
+
+## Sample 20 — Trading WebSocket: `signature_encoding` và lỗi chữ ký
+**Mục tiêu:** Hiểu `signature_encoding` (`"auto"` mặc định = ký hex, `"hex"`, `"base64"`) và xử lý an toàn lỗi 401006 / 401008 / 401013. Không kết nối, không ký, không đặt/hủy lệnh, không cần `config.json`.
+
+**Luồng xử lý code:**
+1. In 3 giá trị `signature_encoding` hợp lệ.
+2. Dựng frame lỗi giả 401006 / 401008 / 401013, đưa qua `unwrap()` để SDK ném `TradingWSError`, rồi in `status` / `error_code` / tên `ServerErrorCode` / `server_message`.
+3. Phân biệt lỗi 429 (không phải lỗi chữ ký) và xem gợi ý khi đang dùng `"base64"`.
+4. In 4 hướng xử lý an toàn: không tự gửi lại; tra sổ lệnh (`query_order_book` với `from_date`/`to_date`) trước khi đặt lại; kiểm `private_key` đúng với API key; nếu đang `"base64"` thì chuyển về `"auto"`/`"hex"`.
+
+Lệnh thật qua trading WebSocket do người có thẩm quyền duyệt: xem **sample 17** (luồng đặt lệnh thật, có cổng xác nhận gõ `YES`).
+
+**File:** `python/sample_20_trading_ws_signature.py` · `python/sample_20_trading_ws_signature_async.py`
+
+---
+
+## Sample 21 — Tải file OHLC (`download_ohlc_by_date` / `download_ohlc_daily_history`)
+**Mục tiêu:** Tải lịch sử OHLC dạng file Parquet về đĩa (khác `get_ohlc_*` trả dữ liệu trong bộ nhớ). Gọi API thật: cần `config.json` và token (dữ liệu thị trường, không cần OTP). File ghi vào `<thư mục tạm>/ssi_ohlc` và không tự xóa.
+
+**Luồng xử lý code:**
+1. 1m, một ngày (`2025/12/01` là Thứ Hai, file phủ cả tuần).
+2. 15m, một ngày (`2025/11/20`, file phủ cả tháng).
+3. Gọi lại bước 1: `already_existed=True`, không tải lại (muốn tải mới: `overwrite=True`).
+4. `download_ohlc_daily_history`: toàn bộ lịch sử nến ngày, file `SSI.parquet`, `period_start`/`period_end` là `None`.
+
+Mỗi bước in tên file, kỳ phủ, kích thước và `already_existed`; không có dữ liệu thì in "Không có dữ liệu".
+
+**Lưu ý:** timeframe chỉ 1m / 15m; ngày dạng `YYYY/MM/DD`, không ở tương lai, sai thì `ValidationError`. SDK không đọc Parquet (tự đọc bằng pandas/pyarrow nếu cần). Chưa kiểm với server thật (SDK ghi nhận như vậy); ngày và mã mẫu chưa xác nhận có dữ liệu.
+
+**File:** `python/sample_21_ohlc_file_download.py` · `python/sample_21_ohlc_file_download_async.py`
+
+---
+
+## Sample 22 — `subscribe_order_events_with_ack`
+**Mục tiêu:** `subscribe` thường chỉ gửi frame, không biết server nhận hay từ chối; bản `*_with_ack` chờ ack và trả `SubscribeAckResult`. Kết nối Trading WebSocket thật, chỉ đọc, KHÔNG đặt lệnh. Cần `config.json`, `equity_account` và token có scope trading WS (như sample 17).
+
+**Luồng xử lý code:**
+1. `trading_ws(auth)`.
+2. `subscribe_order_events_with_ack(account)`, chờ ack.
+3. In `status`, `subscribed`, `partial`, `rejected`, `unparsed` (cảnh báo nếu `partial` hoặc `unparsed`).
+4. `unsubscribe_all_events` và `close()` (trong `finally`).
+
+**Lưu ý:** khi lỗi chỉ in loại lỗi + `status`/`error_code`, không in `server_message` hay topic (topic chứa số tài khoản); không tự retry khi timeout vì chưa rõ server đã nhận chưa. Chưa kiểm với server thật.
+
+**File:** `python/sample_22_subscribe_with_ack.py` · `python/sample_22_subscribe_with_ack_async.py`
+
+---
+
+## Sample 23 — Topic filter dạng danh sách mã (`build_topic` / `build_topics`)
+**Mục tiêu:** `trade.SSI-VND-HPG@tick` là DANH SÁCH 3 mã, không phải khoảng theo thứ tự chữ cái. Dựng chuỗi topic bằng `ssi_sdk.utils.topic`. Hàm thuần, không mạng, không cần `config.json`. Chỉ có bản sync.
+
+**Luồng xử lý code:**
+1. `build_topic("trade", "SSI-VND-HPG", "tick")` và bản chữ thường (được viết hoa).
+2. `build_topics("quote", [...])`: mỗi mã một topic.
+3. `build_topic("trade", "VN30", "*")`: rổ chỉ số.
+4. `"SSI,VND"` (dấu phẩy) bị `ValidationError`.
+
+Quy tắc (tối đa 100 mã khác nhau mỗi topic, mỗi mã 1-64 ký tự chữ/số/`_`) chỉ ghi trong docstring của sample, không có code kiểm.
+
+**Lưu ý:** `build_topic`/`build_topics` nằm trong module `ssi_sdk.utils.topic`; CHANGELOG của SDK có nhắc module này (và `build_topics`), còn README/AGENT.md của SDK chưa mô tả chữ ký hàm. Chưa kiểm việc server thật chấp nhận topic dạng danh sách.
+
+**File:** `python/sample_23_topic_filter_list.py`
+
+---
+
+## Cập nhật SDK 3.4.2
+- **Yêu cầu:** `ssi-sdk==3.4.2`, pin trong `requirements.txt` (`pip install -r requirements.txt`). Sample 20-23 yêu cầu tối thiểu 3.4.2.
+- **Thay đổi mặc định ảnh hưởng code cũ:** (1) REST GET tự retry tối đa 3 lần khi 502/503/504, lỗi kết nối, timeout; (2) Data API fail-closed, body có `code` lỗi → `APIError` dù `data` rỗng; (3) `Position.equity`/`Position.derivative` không bao giờ `None`.
+- **Trading WebSocket:** (1) `signature_encoding="auto"` ký hex ngay từ lệnh đầu; server từ chối chữ ký (401006/401008/401013) → `TradingWSError` ngay, lệnh không được gửi lại (sample 20); (2) `query_order_book` bắt buộc `from_date` và `to_date` (`YYYY/MM/DD`), thiếu → `ValidationError` trước khi gửi.
+- **Sample 17 đã cập nhật cho 3.4.2:** bước `query_order_book` truyền `from_date`/`to_date` (hôm nay, dạng `YYYY/MM/DD`) ở cả bản sync và async.
+- **Sample 20-23:** ký hiệu `signature_encoding` (20, không mạng); tải file OHLC `download_ohlc_*` (21; đã gỡ `download_ohlc_1minute`/`download_ohlc_1day`; CHANGELOG của SDK ghi chưa kiểm với server thật); `subscribe_order_events_with_ack` / `SubscribeAckResult` (22, Trading WS thật, chưa kiểm với server thật); topic filter dạng danh sách mã (23, hàm thuần).
+- **Mục nhỏ khác** (theo CHANGELOG, chưa có sample riêng): `ForbiddenError` (403); `fco_order_book(fco_id, page_index, page_size)`; stream sync gửi ping 20 s và coi mất kết nối nếu không có pong trong 10 s; `CloseInfo`/`on_close`; các trường `*_raw` và cờ `has_*` của `EquityAccountBalance`.
 
 ---
 

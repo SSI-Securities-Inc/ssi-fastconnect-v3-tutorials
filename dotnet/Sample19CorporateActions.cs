@@ -2,34 +2,22 @@
 // Xem co tuc, co phieu thuong, quyen mua... cua cac ma. Chi DOC du lieu, khong dat lenh.
 //
 // Luong:
-//   1. GetCorporateActionsAsync(): su kien cua HOM NAY
+//   1. GetCorporateActionsAsync(): su kien cua HOM NAY (theo ngay cua may ban)
 //   2. GetCorporateActionsHistoricalAsync(from, to): su kien trong mot khoang ngay o qua khu
-//      (server cho toi da 5 ngay moi lan goi)
 //   3. Loc theo ma (symbol) va ngon ngu ("vn" / "en")
-//   4. Khoang ngay qua rong bi SDK chan tai client (ValidationException), khong goi server
 //
-// Luu y: SDK tu lay het cac trang. Moi truong la chuoi dung nhu server gui (ngay YYYY/MM/DD,
-// ratio khong duoc parse, truong de trong la ""). Ngay truyen vao phai dung dang YYYY/MM/DD.
+// Luu y:
+//   - SDK tu lay het cac trang, khong can tu phan trang.
+//   - Moi truong la chuoi dung nhu server gui: ngay dang YYYY/MM/DD, ratio khong duoc parse,
+//     truong server de trong la "".
+//   - Moi lan goi Historical toi da 5 ngay; qua thi SDK bao ValidationException ngay tai client:
+//     hay chia nho khoang ngay.
 
 using SsiSdk;
-using SsiSdk.Models;
 
 public static class Sample19CorporateActions
 {
     private const string DateFmt = "yyyy/MM/dd";
-
-    private static void Show(List<CorporateAction> actions, int limit = 10)
-    {
-        static string Dash(string s) => string.IsNullOrEmpty(s) ? "-" : s;
-        foreach (var a in actions.Take(limit))
-        {
-            Console.WriteLine(
-                $"  {a.Symbol,-8} | {a.Exchange,-6} | GDKHQ: {Dash(a.ExrightDate),-10} " +
-                $"| Chot: {Dash(a.RecordDate),-10} | Phat hanh: {Dash(a.IssueDate),-10} " +
-                $"| Ty le: {Dash(a.Ratio),-8} | {a.EventTitle}");
-        }
-        if (actions.Count > limit) Console.WriteLine($"  ... con {actions.Count - limit} su kien");
-    }
 
     public static async Task RunAsync()
     {
@@ -43,34 +31,25 @@ public static class Sample19CorporateActions
         Console.WriteLine("--- Su kien doanh nghiep hom nay ---");
         var todayActions = await data.MarketData.GetCorporateActionsAsync();
         Console.WriteLine($"Tong so su kien: {todayActions.Count}");
-        Show(todayActions);
+        foreach (var a in todayActions.Take(5))
+            Console.WriteLine($"  {a.Symbol} | GDKHQ: {(string.IsNullOrEmpty(a.ExrightDate) ? "-" : a.ExrightDate)} | Chot: {(string.IsNullOrEmpty(a.RecordDate) ? "-" : a.RecordDate)} | Ty le: {(string.IsNullOrEmpty(a.Ratio) ? "-" : a.Ratio)} | {a.EventTitle}");
 
-        // --- Buoc 2: Su kien trong 5 ngay gan nhat (toi da 5 ngay cho moi lan goi) ---
+        // --- Buoc 2: Su kien trong 5 ngay gan nhat ---
         var now = DateTime.Now;
         var fromDate = now.AddDays(-4).ToString(DateFmt);
         var toDate = now.ToString(DateFmt);
         Console.WriteLine($"\n--- Su kien tu {fromDate} den {toDate} ---");
         var rangeActions = await data.MarketData.GetCorporateActionsHistoricalAsync(fromDate, toDate);
         Console.WriteLine($"Tong so su kien: {rangeActions.Count}");
-        Show(rangeActions);
+        foreach (var a in rangeActions.Take(5))
+            Console.WriteLine($"  {a.Symbol} | GDKHQ: {(string.IsNullOrEmpty(a.ExrightDate) ? "-" : a.ExrightDate)} | Chot: {(string.IsNullOrEmpty(a.RecordDate) ? "-" : a.RecordDate)} | Ty le: {(string.IsNullOrEmpty(a.Ratio) ? "-" : a.Ratio)} | {a.EventTitle}");
 
         // --- Buoc 3: Loc theo ma, tra tieu de bang tieng Anh ---
         Console.WriteLine("\n--- Su kien cua ma SSI (tieng Anh) ---");
         var ssiActions = await data.MarketData.GetCorporateActionsHistoricalAsync(fromDate, toDate, "SSI", "en");
         Console.WriteLine($"Tong so su kien: {ssiActions.Count}");
-        Show(ssiActions);
-
-        // --- Buoc 4: Khoang ngay qua rong bi chan tai SDK ---
-        Console.WriteLine("\n--- Khoang 30 ngay (vuot gioi han 5 ngay) ---");
-        try
-        {
-            await data.MarketData.GetCorporateActionsHistoricalAsync(now.AddDays(-30).ToString(DateFmt), toDate);
-        }
-        catch (ValidationException ex)
-        {
-            Console.WriteLine($"  SDK tu choi truoc khi goi server: {ex.Message}");
-            Console.WriteLine("  -> chia khoang ngay thanh cac doan <= 5 ngay roi goi tung doan.");
-        }
+        foreach (var a in ssiActions.Take(5))
+            Console.WriteLine($"  {a.Symbol} | GDKHQ: {(string.IsNullOrEmpty(a.ExrightDate) ? "-" : a.ExrightDate)} | Chot: {(string.IsNullOrEmpty(a.RecordDate) ? "-" : a.RecordDate)} | Ty le: {(string.IsNullOrEmpty(a.Ratio) ? "-" : a.Ratio)} | {a.EventTitle}");
 
         // --- Response Summary ---
         Console.WriteLine("\n[Response] today_count|range_count|ssi_range_count");

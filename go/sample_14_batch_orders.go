@@ -1,218 +1,111 @@
 /*
-Sample 14 — Đặt / hủy lệnh theo lô (batch)
-=============================================
-Gửi nhiều lệnh trong MỘT request, nhận kết quả từng lệnh.
-
-CẢNH BÁO: sample này GỬI LỆNH THẬT (mua SSI ở giá sàn, lệnh LO nằm chờ) rồi hủy ngay.
-Chạy trên môi trường/tài khoản bạn được phép giao dịch. Sample hỏi xác nhận trước khi gửi.
+Sample 14 — Đặt rồi hủy nhiều lệnh trong 1 request (batch)
+=============================================================
+CẢNH BÁO: GỬI LỆNH THẬT. Mọi lệnh là LO MUA tại giá sàn (xa thị trường), phải gõ YES mới gửi.
 
 Luồng:
- 1. Lấy giá sàn từ master data và kiểm tra sức mua (GetMaxBuySell)
- 2. PlaceBatchOrders: 1..Config.MaxBatchOrders lệnh, mỗi lệnh có ClientRequestID riêng
-    (tối đa 20 ký tự). Cả lô được validate trước khi gửi: một lệnh sai thì cả lô bị từ chối.
- 3. Đọc kết quả từng lệnh (Success / OrderID / Status / ErrorCode) — một lệnh có thể thất bại
-    trong khi các lệnh khác vẫn nhận
- 4. Idempotency: gửi lại cùng ClientRequestID => DuplicateRequestError (HTTP 409), SDK không
-    tự đặt lại lệnh dưới id mới vì lệnh gốc có thể đang sống
- 5. CancelBatchOrders: hủy theo ClientRequestID hoặc OrderID (đúng một trong hai cho mỗi lệnh)
- 6. Vượt Config.MaxBatchOrders => bị từ chối ngay tại SDK, không gọi mạng
+ 1. Lấy giá sàn SSI từ master data
+ 2. Dựng 3 lệnh LO mua, mỗi lệnh có ClientRequestID riêng (<= 20 ký tự)
+ 3. PlaceBatchOrders → đọc kết quả TỪNG lệnh
+ 4. CancelBatchOrders các lệnh vừa đặt thành công (theo OrderID)
+
+Lưu ý:
+  - Tối đa Config.MaxBatchOrders lệnh / batch (mặc định 20), SDK tự từ chối lô lớn hơn.
+  - 1 lệnh sai có thể làm cả batch bị từ chối. SDK không tự retry.
+  - ClientRequestID đã dùng trong ngày → DuplicateRequestError (HTTP 409); lệnh gốc có thể đang
+    nằm trên sàn, kiểm tra sổ lệnh trước khi làm gì thêm.
+  - Nếu dừng giữa chừng sau khi đã đặt, vào sổ lệnh hủy tay.
 */
 package main
 
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strings"
 	"time"
 
-	ssisdk "github.com/SSI-Securities-Inc/ssi-sdk-go/v3"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/auth"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/ssi"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/trading"
-)
-
-const (
-	batchSymbol = "SSI"
-	batchQty    = 100
-	batchCount  = 3
 )
 
 func main() {
 	config, app := loadConfig()
 	mustHave("private_key", app.PrivateKey) // lệnh được ký RSA, thiếu key thì không gửi được
 	mustHave("equity_account", app.EquityAccount)
-	accountNo := app.EquityAccount
-
 	a := ssi.NewAuth(config)
 	defer a.Close()
 	ensureAuth(a, app.OTP)
-
-	d := ssi.NewData(a)
 	t := ssi.NewTrading(a)
-
-	// --- Bước 1: Giá sàn (giá hợp lệ theo bước giá) và sức mua ---
-	floor := floorPrice(d, batchSymbol)
-	qtyTotal := batchQty * batchCount
-	maxBS, err := t.Trading.GetMaxBuySell(accountNo, batchSymbol, &floor)
-	if err != nil {
-		log.Fatalf("Không lấy được sức mua: %v", err)
-	}
-	fmt.Printf("Tài khoản %s | %s giá sàn %.0f | sức mua tối đa: %d cổ phiếu\n",
-		maskAccount(accountNo), batchSymbol, floor, maxBS.MaxBuyQuantity)
-	if maxBS.MaxBuyQuantity < qtyTotal {
-		fmt.Println("Không đủ sức mua cho cả lô, dừng lại.")
-		return
-	}
-
-	fmt.Printf("Giới hạn lô của SDK (Config.MaxBatchOrders): %d lệnh\n", config.MaxBatchOrders)
-	n := batchCount
-	if n > config.MaxBatchOrders {
-		n = config.MaxBatchOrders
-	}
-
-	if !confirmRealOrders(fmt.Sprintf("sẽ gửi %d lệnh MUA THẬT %s x %d @ %.0f (giá sàn)", n, batchSymbol, batchQty, floor)) {
-		return
-	}
-
-	// --- Bước 2: Tạo lô với ClientRequestID tự đặt (<= 20 ký tự) ---
-	runTag := time.Now().Format("0102150405") // MMDDhhmmss
-	items := make([]trading.BatchPlaceOrderItem, 0, n)
-	for i := 0; i < n; i++ {
-		items = append(items, trading.BatchPlaceOrderItem{
-			AccountNo:       accountNo,
-			Symbol:          batchSymbol,
-			Side:            trading.OrderSideBuy,
-			Quantity:        batchQty,
-			Price:           floor,
-			OrderType:       trading.OrderTypeLO,
-			ClientRequestID: fmt.Sprintf("B%s%02d", runTag, i+1),
-		})
-	}
-
-	fmt.Printf("\n--- PlaceBatchOrders (%d lệnh) ---\n", len(items))
-	res, err := t.Trading.PlaceBatchOrders(items)
-	if err != nil {
-		reportError("PlaceBatchOrders", err)
-		return
-	}
-	fmt.Printf("  BatchRequestID: %s\n", res.BatchRequestID)
-
-	// --- Bước 3: Kết quả từng lệnh (đúng thứ tự request) ---
-	succeeded := 0
-	for i, r := range res.Results {
-		if r.Success {
-			succeeded++
-			fmt.Printf("  #%d OK   | ClientRequestID: %s | OrderID: %s | Status: %s\n",
-				i+1, r.ClientRequestID, r.OrderID, r.Status)
-		} else {
-			fmt.Printf("  #%d FAIL | ClientRequestID: %s | Mã lỗi: %s | %s\n",
-				i+1, r.ClientRequestID, r.ErrorCode, r.ErrorMessage)
-		}
-	}
-
-	var cancels []trading.BatchCancelOrderItem
-	for i, r := range res.Results {
-		if !r.Success || i >= len(items) {
-			continue
-		}
-		if i == 0 || r.OrderID == "" {
-			cancels = append(cancels, trading.BatchCancelOrderItem{AccountNo: accountNo, ClientRequestID: items[i].ClientRequestID})
-		} else {
-			cancels = append(cancels, trading.BatchCancelOrderItem{AccountNo: accountNo, OrderID: r.OrderID})
-		}
-	}
-
-	// --- Bước 4: Idempotency — gửi lại cùng ClientRequestID ---
-	if len(res.Results) > 0 && res.Results[0].Success {
-		fmt.Printf("\n--- Gửi lại ClientRequestID %s ---\n", items[0].ClientRequestID)
-		dup, err := t.Trading.PlaceLimitOrder(accountNo, batchSymbol, trading.OrderSideBuy, batchQty, floor,
-			trading.WithClientRequestID(items[0].ClientRequestID))
-		var dupErr *ssisdk.DuplicateRequestError
-		switch {
-		case errors.As(err, &dupErr):
-			fmt.Printf("  Bị từ chối đúng như dự kiến (409): %v\n", dupErr)
-		case err != nil:
-			reportError("PlaceLimitOrder (gửi lại)", err)
-		default:
-			fmt.Printf("  CẢNH BÁO: server nhận thêm lệnh %s, sẽ hủy luôn.\n", dup.OrderID)
-			cancels = append(cancels, trading.BatchCancelOrderItem{AccountNo: accountNo, OrderID: dup.OrderID})
-		}
-	}
-
-	// --- Bước 5: Hủy cả lô ---
-	cancelled := 0
-	if len(cancels) > 0 {
-		fmt.Printf("\n--- CancelBatchOrders (%d lệnh) ---\n", len(cancels))
-		cres, err := t.Trading.CancelBatchOrders(cancels)
-		if err != nil {
-			reportError("CancelBatchOrders", err)
-			fmt.Println("  Kiểm tra sổ lệnh và hủy thủ công các lệnh còn mở.")
-		} else {
-			for i, r := range cres.Results {
-				if r.Success {
-					cancelled++
-				}
-				fmt.Printf("  #%d success=%v | Status: %s | %s %s\n", i+1, r.Success, r.Status, r.ErrorCode, r.ErrorMessage)
-			}
-		}
-	}
-
-	// --- Bước 6: Vượt giới hạn lô bị chặn tại SDK ---
-	fmt.Printf("\n--- Lô %d lệnh (vượt giới hạn %d) ---\n", config.MaxBatchOrders+1, config.MaxBatchOrders)
-	over := make([]trading.BatchCancelOrderItem, config.MaxBatchOrders+1)
-	for i := range over {
-		over[i] = trading.BatchCancelOrderItem{AccountNo: accountNo, OrderID: "0"}
-	}
-	var vErr *ssisdk.ValidationError
-	if _, err := t.Trading.CancelBatchOrders(over); errors.As(err, &vErr) {
-		fmt.Printf("  Bị từ chối tại SDK (không gọi mạng): %v\n", vErr)
-	} else {
-		fmt.Printf("  Kết quả bất ngờ: %v\n", err)
-	}
-
-	// --- Response Summary ---
-	fmt.Println("\n[Response] requested|succeeded|cancelled")
-	fmt.Printf("%d|%d|%d\n", len(items), succeeded, cancelled)
-}
-
-// floorPrice lấy giá sàn hôm nay từ master data (API này phân trang toàn bộ mã nên hơi nặng).
-func floorPrice(d *ssi.Data, symbol string) float64 {
-	rows, err := d.MarketData.GetMasterData()
+	// --- Bước 1: Giá sàn SSI từ master data (API phân trang toàn bộ mã nên hơi nặng) ---
+	rows, err := ssi.NewData(a).MarketData.GetMasterData()
 	if err != nil {
 		log.Fatalf("Không lấy được master data: %v", err)
 	}
+	floor := 0.0
 	for _, r := range rows {
-		if r.Symbol == symbol && r.Floor > 0 {
-			return r.Floor
+		if r.Symbol == "SSI" {
+			floor = r.Floor
 		}
 	}
-	log.Fatalf("Master data không có giá sàn của %s", symbol)
-	return 0
-}
-
-// reportError phân loại lỗi bằng errors.As; chỉ in thông điệp, không in payload hay token.
-func reportError(op string, err error) {
-	var dupErr *ssisdk.DuplicateRequestError
-	var vErr *ssisdk.ValidationError
-	var rlErr *ssisdk.RateLimitError
-	switch {
-	case errors.As(err, &dupErr):
-		fmt.Printf("  %s: trùng ClientRequestID/BatchRequestID (409): %v\n", op, dupErr)
-	case errors.As(err, &vErr):
-		fmt.Printf("  %s: dữ liệu không hợp lệ (cả lô bị từ chối, chưa gửi lệnh nào): %v\n", op, vErr)
-	case errors.As(err, &rlErr):
-		wait := "không rõ"
-		if rlErr.RetryAfterMs != nil {
-			wait = fmt.Sprintf("%d ms", *rlErr.RetryAfterMs)
-		}
-		fmt.Printf("  %s: bị giới hạn tốc độ, thử lại sau %s\n", op, wait)
-	default:
-		fmt.Printf("  %s: lỗi: %v\n", op, err)
+	if floor <= 0 {
+		log.Fatal("Không có giá sàn SSI, dừng để an toàn.")
 	}
+	fmt.Printf("Giá sàn SSI: %.0f\n", floor)
+	if !confirmRealOrders(fmt.Sprintf("sẽ gửi 3 lệnh MUA THẬT SSI x 100 @ %.0f (giá sàn)", floor)) {
+		return
+	}
+	// --- Bước 2: Dựng 3 lệnh LO mua ---
+	tag := time.Now().Format("0102150405") // MMDDhhmmss
+	items := make([]trading.BatchPlaceOrderItem, 0, 3)
+	for i := 1; i <= 3; i++ {
+		items = append(items, trading.BatchPlaceOrderItem{
+			AccountNo:       app.EquityAccount,
+			Symbol:          "SSI",
+			Side:            trading.OrderSideBuy,
+			Quantity:        100,
+			Price:           floor,
+			OrderType:       trading.OrderTypeLO,
+			ClientRequestID: fmt.Sprintf("B%s%02d", tag, i), // <= 20 ký tự
+		})
+	}
+	// --- Bước 3: Đặt batch ---
+	fmt.Printf("\n--- PlaceBatchOrders (%s) ---\n", maskAccount(app.EquityAccount))
+	res, err := t.Trading.PlaceBatchOrders(items)
+	if err != nil {
+		log.Fatalf("PlaceBatchOrders: %v", err)
+	}
+	fmt.Printf("Batch ID: %s\n", res.BatchRequestID)
+	ok := 0
+	var cancels []trading.BatchCancelOrderItem
+	for _, r := range res.Results {
+		if r.Success {
+			ok++
+			fmt.Printf("  OK   %s orderId=%s status=%s\n", r.ClientRequestID, r.OrderID, r.Status)
+			if r.OrderID != "" {
+				cancels = append(cancels, trading.BatchCancelOrderItem{AccountNo: app.EquityAccount, OrderID: r.OrderID}) // đúng 1 trong OrderID / ClientRequestID
+			}
+		} else {
+			fmt.Printf("  FAIL %s code=%s msg=%s\n", r.ClientRequestID, r.ErrorCode, r.ErrorMessage)
+		}
+	}
+	// --- Bước 4: Hủy batch các lệnh đặt thành công ---
+	if len(cancels) > 0 {
+		fmt.Println("\n--- CancelBatchOrders ---")
+		cres, err := t.Trading.CancelBatchOrders(cancels)
+		if err != nil {
+			log.Fatalf("CancelBatchOrders: %v (vào sổ lệnh hủy tay)", err)
+		}
+		for _, r := range cres.Results {
+			fmt.Printf("  success=%v orderId=%s status=%s %s\n", r.Success, r.OrderID, r.Status, r.ErrorCode)
+		}
+	}
+	// --- Response Summary ---
+	fmt.Println("\n[Response] placed_ok|placed_fail|cancel_requested")
+	fmt.Printf("%d|%d|%d\n", ok, len(res.Results)-ok, len(cancels))
 }
 
 // confirmRealOrders in cảnh báo và chỉ cho đi tiếp khi người dùng gõ đúng YES.

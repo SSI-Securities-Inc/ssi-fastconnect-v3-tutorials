@@ -1,24 +1,20 @@
 /*
-Sample 17 — Trading WebSocket
-=============================
-Đặt/hủy lệnh và truy vấn qua WebSocket trading (/ws/v3/trading) thay vì REST (sample 06, 07, 14).
-
-CẢNH BÁO: sample này GỬI LỆNH THẬT qua WebSocket (mua SSI ở giá sàn, lệnh LO nằm chờ) rồi
-hủy ngay. Chạy trên môi trường/tài khoản bạn được phép giao dịch. Sample hỏi xác nhận trước khi gửi.
-Cần private_key trong config.json: mỗi lệnh ghi (mutating) được ký RSA.
+Sample 17 — Trading WebSocket: đặt rồi hủy một lệnh LO, xem vị thế và sổ lệnh
+===============================================================================
+CẢNH BÁO: sample này GỬI LỆNH THẬT qua WebSocket (LO MUA 100 SSI tại GIÁ SÀN, xa thị trường,
+hủy sau 2 giây). Chạy trên tài khoản bạn được phép giao dịch; sample hỏi gõ YES trước khi gửi.
+Cần private_key trong config.json (lệnh ghi được ký RSA) và scope tradingws:order:post / :delete,
+tradingws:position:get, tradingws:orderBook:get (thiếu scope: server trả 403).
 
 Luồng:
- 1. tradingws.TradingWS: mở kết nối (token lấy từ Auth, tự lấy mới mỗi lần Connect);
-    luôn Close khi xong
- 2. SetOnEvent + SubscribeOrderEvents: nhận orderEvent / orderMatchEvent dạng frame
-    {"channel","topic","data"}
- 3. PlaceOrder: lệnh LO mua ở giá sàn (xa thị trường, nằm chờ) với ClientRequestID tự đặt
- 4. QueryPosition, QueryOrderBook: truy vấn qua WebSocket (không ký, chỉ đọc)
- 5. CancelOrder theo OrderID
- 6. Rate limit: WithRespectRateLimit để client tự chờ; RateLimit() xem hạn mức còn lại;
-    lỗi 429 là RateLimitError hoặc TradingWSError (Status, ErrorCode, ServerMessage)
- 7. Lệnh ghi bị timeout KHÔNG bao giờ được gửi lại tự động (lệnh gốc có thể đã vào sàn):
-    đối chiếu bằng sự kiện hoặc QueryOrderBook theo ClientRequestID
+ 1. floorPrice: giá sàn của SSI từ master data
+ 2. tradingws.TradingWS: mở kết nối (cùng token với REST); luôn Close khi xong
+ 3. PlaceOrder: LO mua tại giá sàn, ClientRequestID tự đặt -> ack trạng thái PD
+ 4. Chờ 2 giây rồi CancelOrder theo OrderID
+ 5. QueryPosition, QueryOrderBook (chỉ in Status và hình dạng kết quả)
+
+Ack PD là đang chờ xử lý; kết quả thật xem sổ lệnh hoặc sự kiện lệnh (sample 11).
+Lệnh ghi bị timeout KHÔNG được gửi lại tự động: kiểm tra sổ lệnh trước.
 */
 package main
 
@@ -30,7 +26,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -56,6 +51,7 @@ func main() {
 	defer a.Close()
 	ensureAuth(a, app.OTP)
 
+	// --- Bước 1: Giá sàn (đặt lệnh nằm chờ, xa thị trường) ---
 	floor := floorPrice(ssi.NewData(a), wsSymbol)
 	fmt.Printf("Tài khoản %s | %s giá sàn %.0f | KL %d\n", maskAccount(accountNo), wsSymbol, floor, wsQty)
 	if !confirmRealOrders(fmt.Sprintf("sẽ gửi 1 lệnh MUA THẬT %s x %d @ %.0f (giá sàn) qua Trading WebSocket", wsSymbol, wsQty, floor)) {
@@ -65,70 +61,27 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// --- Bước 1: Kết nối. Lỗi từ chối lúc bắt tay (thiếu scope, chữ ký sai...) trả về ở đây. ---
-	fmt.Println("\nĐang mở Trading WebSocket...")
-	ws, err := tradingws.TradingWS(ctx, a,
-		tradingws.WithRequestTimeoutMs(15000),
-		tradingws.WithRespectRateLimit(true),
-		tradingws.WithMaxRateLimitWaitMs(5000),
-	)
+	// --- Bước 2: Kết nối. Lỗi từ chối lúc bắt tay (thiếu scope, chữ ký sai...) trả về ở đây. ---
+	ws, err := tradingws.TradingWS(ctx, a)
 	if err != nil {
 		reportWSError("TradingWS", err)
 		return
 	}
 	defer ws.Close()
-	fmt.Printf("IsConnected=%v\n", ws.Client().IsConnected())
+	fmt.Println("Đã kết nối Trading WebSocket.")
 
-	// --- Bước 2: Sự kiện lệnh. Không in topic vì topic chứa số tài khoản. ---
-	events := make(chan string, 32)
-	ws.Client().SetOnEvent(func(frame map[string]interface{}) {
-		data, _ := frame["data"].(map[string]interface{})
-		line := fmt.Sprintf("channel=%v eventType=%v", frame["channel"], data["eventType"])
-		if st, ok := data["status"]; ok {
-			line += fmt.Sprintf(" status=%v", st)
-		}
-		fmt.Printf("  [EVENT] %s\n", line)
-		select {
-		case events <- line:
-		default:
-		}
-	})
-	if err := ws.SubscribeOrderEvents(accountNo); err != nil {
-		reportWSError("SubscribeOrderEvents", err)
-		return
-	}
-	defer ws.UnsubscribeAllEvents()
-
-	// --- Bước 3: Đặt lệnh LO ở giá sàn ---
-	clientRequestID := "W" + time.Now().Format("0102150405")
-	fmt.Printf("\n--- PlaceOrder (ClientRequestID %s) ---\n", clientRequestID)
+	// --- Bước 3: Đặt lệnh LO mua tại giá sàn ---
+	clientRequestID := "W" + time.Now().Format("0102150405") // <= 20 ký tự
 	placed, err := ws.PlaceOrder(ctx, accountNo, wsSymbol, trading.OrderSideBuy, wsQty, floor, trading.OrderTypeLO, clientRequestID)
 	if err != nil {
 		reportWSError("PlaceOrder", err)
-		fmt.Println("  Không gửi lại tự động. Kiểm tra QueryOrderBook theo ClientRequestID trước khi đặt lại.")
-		queryOrderBook(ctx, ws, accountNo)
+		fmt.Println("  Không gửi lại tự động. Kiểm tra sổ lệnh và hủy thủ công nếu lệnh còn mở.")
 		return
 	}
-	fmt.Printf("  OrderID: %s | Status: %s\n", placed.OrderID, placed.Status)
+	fmt.Printf("Ack đặt lệnh: OrderID %s | Status %s\n", placed.OrderID, placed.Status)
 
-	select {
-	case <-events:
-	case <-time.After(5 * time.Second):
-		fmt.Println("  (chưa thấy sự kiện lệnh trong 5 giây, vẫn tiếp tục)")
-	}
-
-	// --- Bước 4: Truy vấn qua WebSocket ---
-	fmt.Println("\n--- QueryPosition ---")
-	pos, err := ws.QueryPosition(ctx, accountNo, false)
-	if err != nil {
-		reportWSError("QueryPosition", err)
-	} else {
-		fmt.Printf("  Status: %d | %s\n", pos.Status, describeResult(pos.Result))
-	}
-	orderRows := queryOrderBook(ctx, ws, accountNo)
-
-	// --- Bước 5: Hủy lệnh ---
-	fmt.Println("\n--- CancelOrder ---")
+	// --- Bước 4: Chờ 2 giây rồi hủy ---
+	time.Sleep(2 * time.Second)
 	cancelled := false
 	if placed.OrderID != "" {
 		res, err := ws.CancelOrder(ctx, accountNo, placed.OrderID, "")
@@ -137,47 +90,35 @@ func main() {
 			fmt.Println("  Kiểm tra sổ lệnh và hủy thủ công nếu lệnh còn mở.")
 		} else {
 			cancelled = true
-			fmt.Printf("  OrderID: %s | Status: %s\n", res.OrderID, res.Status)
+			fmt.Printf("Ack hủy lệnh: OrderID %s | Status %s\n", res.OrderID, res.Status)
 		}
 	}
 
-	select {
-	case <-events:
-	case <-time.After(5 * time.Second):
+	// --- Bước 5: Vị thế và sổ lệnh ---
+	pos, err := ws.QueryPosition(ctx, accountNo, false)
+	if err != nil {
+		reportWSError("QueryPosition", err)
+	} else {
+		fmt.Printf("Vị thế: Status %d | %s\n", pos.Status, describeResult(pos.Result))
 	}
 
-	// --- Bước 6: Hạn mức rate limit mà server báo gần nhất ---
-	fmt.Printf("\nRate limit gần nhất: %s\n", formatRateLimit(ws.Client().RateLimit()))
-	if rej := ws.Client().Rejection(); rej != nil {
-		fmt.Printf("Server từ chối kết nối: status=%d code=%s %s\n", rej.Status, rej.ErrorCode, rej.ServerMessage)
+	today := time.Now().Format("2006/01/02") // FromDate / ToDate bắt buộc, dạng YYYY/MM/DD
+	orderRows := -1
+	book, err := ws.QueryOrderBook(ctx, tradingws.OrderBookQuery{
+		AccountNo: accountNo, FromDate: today, ToDate: today, Symbol: wsSymbol, PageIndex: 1, PageSize: 20,
+	})
+	if err != nil {
+		reportWSError("QueryOrderBook", err)
+	} else {
+		fmt.Printf("Sổ lệnh: Status %d | %s\n", book.Status, describeResult(book.Result))
+		if rows, ok := book.Result.([]interface{}); ok {
+			orderRows = len(rows)
+		}
 	}
 
 	// --- Response Summary ---
 	fmt.Println("\n[Response] placed|cancelled|order_book_rows")
 	fmt.Printf("%v|%v|%d\n", placed.OrderID != "", cancelled, orderRows)
-}
-
-// queryOrderBook truy vấn sổ lệnh trong ngày của mã đang thử, trả về số dòng (-1 nếu không đếm được).
-func queryOrderBook(ctx context.Context, ws *tradingws.Service, accountNo string) int {
-	fmt.Println("\n--- QueryOrderBook ---")
-	today := time.Now().Format("2006/01/02")
-	res, err := ws.QueryOrderBook(ctx, tradingws.OrderBookQuery{
-		AccountNo: accountNo,
-		FromDate:  today,
-		ToDate:    today,
-		Symbol:    wsSymbol,
-		PageIndex: 1,
-		PageSize:  20,
-	})
-	if err != nil {
-		reportWSError("QueryOrderBook", err)
-		return -1
-	}
-	fmt.Printf("  Status: %d | %s\n", res.Status, describeResult(res.Result))
-	if rows, ok := res.Result.([]interface{}); ok {
-		return len(rows)
-	}
-	return -1
 }
 
 // describeResult chỉ mô tả hình dạng kết quả, không in nội dung (có thể chứa số tài khoản).
@@ -194,38 +135,12 @@ func describeResult(v interface{}) string {
 	}
 }
 
-func formatRateLimit(rl map[string]interface{}) string {
-	if len(rl) == 0 {
-		return "(server chưa báo)"
-	}
-	keys := make([]string, 0, len(rl))
-	for k := range rl {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%v", k, rl[k]))
-	}
-	return strings.Join(parts, " ")
-}
-
-// reportWSError phân loại lỗi bằng errors.As, chỉ in thông điệp, không in frame hay token.
+// reportWSError in Status / ErrorCode / ServerMessage của TradingWSError (xem sample 18), không in frame hay token.
 func reportWSError(op string, err error) {
-	var rl *ssisdk.RateLimitError
 	var wsErr *ssisdk.TradingWSError
-	var vErr *ssisdk.ValidationError
 	switch {
-	case errors.As(err, &rl):
-		wait := "không rõ"
-		if rl.RetryAfterMs != nil {
-			wait = fmt.Sprintf("%d ms", *rl.RetryAfterMs)
-		}
-		fmt.Printf("  %s: bị giới hạn tốc độ, thử lại sau %s\n", op, wait)
 	case errors.As(err, &wsErr):
-		fmt.Printf("  %s: server từ chối status=%d code=%s: %s\n", op, wsErr.Status, wsErr.ErrorCode, wsErr.ServerMessage)
-	case errors.As(err, &vErr):
-		fmt.Printf("  %s: dữ liệu không hợp lệ (chưa gửi): %v\n", op, vErr)
+		fmt.Printf("  %s: server từ chối status=%d error_code=%s server_message=%s\n", op, wsErr.Status, wsErr.ErrorCode, wsErr.ServerMessage)
 	case errors.Is(err, context.DeadlineExceeded):
 		fmt.Printf("  %s: hết thời gian chờ, chưa rõ lệnh đã vào sàn hay chưa\n", op)
 	default:

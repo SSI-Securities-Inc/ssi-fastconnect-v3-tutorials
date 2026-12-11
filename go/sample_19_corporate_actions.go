@@ -4,30 +4,27 @@ Sample 19 — Sự kiện doanh nghiệp (Corporate actions)
 Xem cổ tức, cổ phiếu thưởng, quyền mua... của các mã. Chỉ ĐỌC dữ liệu, không đặt lệnh.
 
 Luồng:
- 1. GetCorporateActions(): sự kiện của HÔM NAY
+ 1. GetCorporateActions(): sự kiện của HÔM NAY (theo ngày của máy bạn)
  2. GetCorporateActionsHistorical(from, to): sự kiện trong một khoảng ngày ở quá khứ
-    (server cho tối đa 5 ngày mỗi lần gọi)
  3. Lọc theo mã (WithCorporateActionsSymbol) và ngôn ngữ (WithCorporateActionsLanguage "vn"/"en")
- 4. Khoảng ngày quá rộng bị SDK chặn tại client (ValidationError), không gọi server
 
 Lưu ý:
-  - SDK tự lấy hết các trang (pageSize 100), bạn không cần tự phân trang.
-  - Mọi trường là chuỗi đúng như server gửi. Ngày có dạng YYYY/MM/DD, Ratio KHÔNG được parse
-    vì ý nghĩa phụ thuộc loại sự kiện. Trường server để trống là "".
-  - Ngày truyền vào phải đúng dạng YYYY/MM/DD (không dùng dấu '-').
+  - SDK tự lấy hết các trang, bạn không cần tự phân trang.
+  - Mọi trường là chuỗi đúng như server gửi: ngày dạng YYYY/MM/DD, Ratio không được parse,
+    trường server để trống là "".
+  - Mỗi lần gọi Historical tối đa 5 ngày; quá thì SDK báo ValidationError ngay tại client:
+    hãy chia nhỏ khoảng ngày.
 */
 package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strings"
 	"time"
 
-	ssisdk "github.com/SSI-Securities-Inc/ssi-sdk-go/v3"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/auth"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/market"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/ssi"
@@ -85,24 +82,6 @@ func loadConfig() (*ssi.Config, string, string) {
 
 const dateFmt = "2006/01/02"
 
-func dash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
-func show(actions []market.CorporateAction, limit int) {
-	for i, a := range actions {
-		if i >= limit {
-			fmt.Printf("  ... còn %d sự kiện\n", len(actions)-limit)
-			break
-		}
-		fmt.Printf("  %-8s | %-6s | GDKHQ: %-10s | Chốt: %-10s | Phát hành: %-10s | Tỷ lệ: %-8s | %s\n",
-			a.Symbol, a.Exchange, dash(a.ExrightDate), dash(a.RecordDate), dash(a.IssueDate), dash(a.Ratio), a.EventTitle)
-	}
-}
-
 func main() {
 	config, _, otp := loadConfig()
 
@@ -120,9 +99,11 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("Tổng số sự kiện: %d\n", len(todayActions))
-	show(todayActions, 10)
+	for _, a := range todayActions[:min(5, len(todayActions))] {
+		fmt.Printf("  %s | GDKHQ: %s | Chốt: %s | Tỷ lệ: %s | %s\n", a.Symbol, orDash(a.ExrightDate), orDash(a.RecordDate), orDash(a.Ratio), a.EventTitle)
+	}
 
-	// --- Bước 2: Sự kiện trong 5 ngày gần nhất (tối đa 5 ngày cho mỗi lần gọi) ---
+	// --- Bước 2: Sự kiện trong 5 ngày gần nhất ---
 	now := time.Now()
 	fromDate := now.AddDate(0, 0, -4).Format(dateFmt)
 	toDate := now.Format(dateFmt)
@@ -132,7 +113,9 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("Tổng số sự kiện: %d\n", len(rangeActions))
-	show(rangeActions, 10)
+	for _, a := range rangeActions[:min(5, len(rangeActions))] {
+		fmt.Printf("  %s | GDKHQ: %s | Chốt: %s | Tỷ lệ: %s | %s\n", a.Symbol, orDash(a.ExrightDate), orDash(a.RecordDate), orDash(a.Ratio), a.EventTitle)
+	}
 
 	// --- Bước 3: Lọc theo mã, trả tiêu đề bằng tiếng Anh ---
 	fmt.Println("\n--- Sự kiện của mã SSI (tiếng Anh) ---")
@@ -144,22 +127,21 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("Tổng số sự kiện: %d\n", len(ssiActions))
-	show(ssiActions, 10)
-
-	// --- Bước 4: Khoảng ngày quá rộng bị chặn tại SDK ---
-	fmt.Println("\n--- Khoảng 30 ngày (vượt giới hạn 5 ngày) ---")
-	_, err = data.MarketData.GetCorporateActionsHistorical(now.AddDate(0, 0, -30).Format(dateFmt), toDate)
-	var vErr *ssisdk.ValidationError
-	if errors.As(err, &vErr) {
-		fmt.Printf("  SDK từ chối trước khi gọi server: %v\n", err)
-		fmt.Println("  -> chia khoảng ngày thành các đoạn <= 5 ngày rồi gọi từng đoạn.")
-	} else if err != nil {
-		log.Fatal(err)
+	for _, a := range ssiActions[:min(5, len(ssiActions))] {
+		fmt.Printf("  %s | GDKHQ: %s | Chốt: %s | Tỷ lệ: %s | %s\n", a.Symbol, orDash(a.ExrightDate), orDash(a.RecordDate), orDash(a.Ratio), a.EventTitle)
 	}
 
 	// --- Response Summary ---
 	fmt.Println("\n[Response] today_count|range_count|ssi_range_count")
 	fmt.Printf("%d|%d|%d\n", len(todayActions), len(rangeActions), len(ssiActions))
+}
+
+// orDash in "-" cho trường server để trống.
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // ── Token cache helper ──────────────────────────────────────────────────────

@@ -1,211 +1,87 @@
 /*
-Sample 18 — Xử lý lỗi của SDK (error handling)
-===============================================
-Không gửi lệnh thật. Phần lớn là mô phỏng offline bằng các hàm tạo lỗi của SDK
-(ssisdk.New...Error), chỉ có 2 lời gọi "thật" mà SDK chặn ngay tại client (không gọi mạng).
+Sample 18 — Bắt lỗi SDK và đọc RetryAfterMs khi gọi API đọc
+============================================================
+Bắt đúng loại lỗi của SDK, đọc RetryAfterMs khi bị rate limit. Chỉ gọi API đọc (market data).
 
 Luồng:
- 1. classify: phân loại lỗi bằng errors.As. THỨ TỰ QUAN TRỌNG vì các lỗi con Unwrap về lỗi cha
-    (DuplicateRequestError -> APIError -> SSIError, SmartOTP* -> AuthenticationError, ...),
-    nên phải kiểm tra loại cụ thể trước loại chung
- 2. RateLimitError: RetryAfterMs (mili-giây) và retry có giới hạn số lần
- 3. ReauthenticationRequiredError / SmartOTPPendingError / SmartOTPRejectedError: khi nào
-    chờ, khi nào phải đăng nhập lại
- 4. DuplicateRequestError (409): KHÔNG tự đặt lại lệnh, đối chiếu sổ lệnh
- 5. ValidationError: dữ liệu sai, bị chặn tại SDK
- 6. Mã lỗi API (APIError.Code, chuỗi) và ssisdk.ServerErrorCode (số, có LookupServerErrorCode)
- 7. Timeout tính bằng mili-giây (Config.TimeoutMs, OTPPollIntervalMs, OTPPollMaxWaitMs, Stream.Wait)
- 8. Không bao giờ in ResponseBody, Headers, token, OTP hay số tài khoản đầy đủ ra log
+ 1. Gọi một API đọc hợp lệ (master data)
+ 2. Gọi API đọc với tham số sai để thấy lỗi bị SDK chặn tại client
+ 3. Bắt lỗi bằng errors.As: lỗi con kiểm tra trước lỗi cha
+ 4. Chỉ in Message / Code / StatusCode, không in Headers, ResponseBody, config, token
+
+Lưu ý:
+  - SDK tự chờ Retry-After và thử lại GET tối đa 3 lần (<= 30 giây mỗi lần). RateLimitError tới
+    được code bạn nghĩa là SDK đã bỏ cuộc: đọc RetryAfterMs, chờ rồi chạy lại.
+  - Lệnh đặt/hủy không bao giờ được SDK tự retry. DuplicateRequestError (409, Unwrap về APIError):
+    lệnh gốc có thể đang nằm trên sàn, tra sổ lệnh, đừng gửi lại.
+  - ForbiddenError (403, Unwrap về AuthenticationError, cần SDK >= 3.4.2): token còn hạn nhưng
+    thiếu scope, không cần OTP mới. Kiểm tra nó TRƯỚC AuthenticationError.
 */
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 
 	ssisdk "github.com/SSI-Securities-Inc/ssi-sdk-go/v3"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/auth"
+	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/market"
 	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/ssi"
-	"github.com/SSI-Securities-Inc/ssi-sdk-go/v3/trading"
 )
 
 func main() {
 	config, app := loadConfig()
-	mustHave("equity_account", app.EquityAccount)
-	accountNo := app.EquityAccount
-
 	a := ssi.NewAuth(config)
 	defer a.Close()
 	ensureAuth(a, app.OTP)
-
-	handled := 0
-
-	// --- Bước 1: Phân loại các loại lỗi (mô phỏng offline) ---
-	fmt.Println("\n--- 1. Phân loại lỗi ---")
-	retryAfter := 1500
-	samples := []error{
-		ssisdk.NewRateLimitError("Quá nhiều request", &retryAfter),
-		ssisdk.NewSmartOTPPendingError("Chưa xác nhận trên Smart OTP", "401114", 401, nil),
-		ssisdk.NewSmartOTPRejectedError("Smart OTP bị từ chối", "401115", 401, nil),
-		ssisdk.NewReauthenticationRequiredError("Phiên hết hạn", "401", 401, nil),
-		ssisdk.NewDuplicateRequestError("Trùng ClientRequestID", "409", nil),
-		ssisdk.NewValidationError("quantity phải > 0"),
-		ssisdk.NewAPIError("Sai chữ ký", "401013", 401, nil),
-		ssisdk.NewAPIError("Lỗi lạ", "999999", 400, nil),
-		ssisdk.NewTradingWSError(429, "TOO_MANY", "vượt hạn mức"),
-		fmt.Errorf("gọi đặt lệnh: %w", ssisdk.NewRateLimitError("Bọc thêm một lớp", nil)),
-	}
-	for _, err := range samples {
-		fmt.Printf("  %s\n", classify(err))
-		handled++
-	}
-
-	// --- Bước 2: Retry khi bị rate limit, tôn trọng RetryAfterMs ---
-	fmt.Println("\n--- 2. Retry khi bị rate limit ---")
-	attempts := 0
-	err := retryOnRateLimit(3, func() error {
-		attempts++
-		if attempts < 3 {
-			ms := 200 * attempts
-			return ssisdk.NewRateLimitError("Quá nhiều request", &ms)
-		}
-		return nil
-	})
-	fmt.Printf("  Kết quả sau %d lần gọi: %v\n", attempts, err)
-	handled++
-
-	// --- Bước 3: Smart OTP và đăng nhập lại ---
-	fmt.Println("\n--- 3. Smart OTP / đăng nhập lại ---")
-	fmt.Printf("  Poll Smart OTP mỗi %d ms, tối đa %d ms (Config.OTPPollIntervalMs / OTPPollMaxWaitMs)\n",
-		config.OTPPollIntervalMs, config.OTPPollMaxWaitMs)
-	fmt.Println("  Chờ thủ công: auth.EnsureOptions{TransactionID, PollIntervalMs, PollMaxRetries} với EnsureAuthenticatedWith")
-	handled++
-
-	// --- Bước 4 & 5: Lỗi thật mà SDK chặn tại client, không gọi mạng ---
-	fmt.Println("\n--- 4-5. Lỗi dữ liệu thật (SDK chặn trước khi gửi) ---")
-	t := ssi.NewTrading(a)
-	fmt.Printf("  Đặt lệnh LO giá 0 trên tài khoản %s:\n", maskAccount(accountNo))
-	_, err = t.Trading.PlaceLimitOrder(accountNo, "SSI", trading.OrderSideBuy, 100, 0)
-	fmt.Printf("    %s\n", classify(err))
-	if err == nil {
-		log.Fatal("SDK không chặn lệnh giá 0, dừng để kiểm tra")
-	}
-	handled++
-
 	d := ssi.NewData(a)
-	fmt.Println("  Nến tuần (server không phục vụ):")
-	_, err = d.MarketData.GetOHLC1WeekHistorical("SSI", "2026/03/01 00:00:00", "2026/03/27 23:59:59", 1, 100)
-	fmt.Printf("    %s\n", classify(err))
-	handled++
 
-	// --- Bước 6: Mã lỗi API và ServerErrorCode ---
-	fmt.Println("\n--- 6. Mã lỗi server ---")
-	for _, code := range []string{"401013", "401114", "999999", "abc"} {
-		fmt.Printf("  Code %q -> %s\n", code, describeServerCode(code))
-	}
-	handled++
-
-	// --- Bước 7: Timeout tính bằng mili-giây ---
-	fmt.Println("\n--- 7. Timeout ---")
-	fmt.Printf("  Config.TimeoutMs=%d | MaxRetries=%d | RetryDelayMs=%d (gấp đôi mỗi lần) | RateLimitPerSecond=%d\n",
-		config.TimeoutMs, config.MaxRetries, config.RetryDelayMs, config.RateLimitPerSecond)
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Millisecond)
-	defer cancel()
-	<-ctx.Done()
-	fmt.Printf("  context quá hạn: errors.Is(DeadlineExceeded)=%v\n", errors.Is(ctx.Err(), context.DeadlineExceeded))
-	fmt.Println("  Stream.Wait nhận *int mili-giây; lệnh ghi bị timeout KHÔNG được gửi lại, hãy đối chiếu sổ lệnh")
-	handled++
-
-	// --- Response Summary ---
-	fmt.Println("\n[Response] scenarios_handled")
-	fmt.Printf("%d\n", handled)
-}
-
-// classify trả về mô tả ngắn của lỗi. Chỉ dùng Message/Code/StatusCode; không bao giờ in
-// ResponseBody hay Headers vì có thể chứa dữ liệu nhạy cảm.
-func classify(err error) string {
+	// --- Bước 1: Gọi API đọc hợp lệ ---
+	masterCount, errType := 0, "none"
+	master, err := d.MarketData.GetMasterData()
 	if err == nil {
-		return "không có lỗi"
+		masterCount = len(master)
+		fmt.Printf("Master data: %d mã\n", masterCount)
+		// --- Bước 2: language ngoài "vn"/"en" -> SDK từ chối tại client, chưa gửi request ---
+		_, err = d.MarketData.GetCorporateActions(market.WithCorporateActionsLanguage("xx"))
 	}
-	var dup *ssisdk.DuplicateRequestError
-	var pending *ssisdk.SmartOTPPendingError
-	var rejected *ssisdk.SmartOTPRejectedError
-	var reauth *ssisdk.ReauthenticationRequiredError
+
+	// --- Bước 3: Bắt lỗi, lớp con trước lớp cha ---
 	var rl *ssisdk.RateLimitError
 	var vErr *ssisdk.ValidationError
-	var wsErr *ssisdk.TradingWSError
-	var apiErr *ssisdk.APIError
+	var forbidden *ssisdk.ForbiddenError
 	var authErr *ssisdk.AuthenticationError
+	var apiErr *ssisdk.APIError
+	if err != nil {
+		errType = fmt.Sprintf("%T", err)
+	}
 	switch {
-	case errors.As(err, &dup):
-		return "TRÙNG yêu cầu (409): không tự đặt lại, đối chiếu sổ lệnh | " + dup.Message
-	case errors.As(err, &pending):
-		return "Smart OTP CHỜ xác nhận: tiếp tục poll với TransactionID | " + pending.Message
-	case errors.As(err, &rejected):
-		return "Smart OTP BỊ TỪ CHỐI: dừng, hỏi người dùng có muốn thử lại | " + rejected.Message
-	case errors.As(err, &reauth):
-		return "CẦN ĐĂNG NHẬP LẠI bằng OTP mới | " + reauth.Message
+	case err == nil:
 	case errors.As(err, &rl):
 		wait := "không rõ"
 		if rl.RetryAfterMs != nil {
-			wait = fmt.Sprintf("%d ms", *rl.RetryAfterMs)
+			wait = fmt.Sprint(*rl.RetryAfterMs)
 		}
-		return fmt.Sprintf("RATE LIMIT: chờ %s rồi thử lại | %s", wait, rl.Message)
+		fmt.Printf("Rate limit (HTTP 429): đợi %s ms rồi chạy lại\n", wait)
 	case errors.As(err, &vErr):
-		return "DỮ LIỆU KHÔNG HỢP LỆ (chưa gọi server): sửa đầu vào | " + vErr.Message
-	case errors.As(err, &wsErr):
-		return fmt.Sprintf("TRADING WS: status=%d code=%s | %s", wsErr.Status, wsErr.ErrorCode, wsErr.ServerMessage)
-	case errors.As(err, &apiErr):
-		return fmt.Sprintf("API (HTTP %d, code %s: %s) | %s", apiErr.StatusCode, apiErr.Code, describeServerCode(apiErr.Code), apiErr.Message)
+		fmt.Printf("ValidationError (chưa gửi request): %s\n", vErr.Message)
+	case errors.As(err, &forbidden): // Unwrap về AuthenticationError nên phải đứng trước nó
+		fmt.Printf("403 thiếu quyền/scope (code=%s): %s; không cần OTP mới\n", forbidden.Code, forbidden.Message)
 	case errors.As(err, &authErr):
-		return "XÁC THỰC thất bại | " + authErr.Message
-	case errors.Is(err, context.DeadlineExceeded):
-		return "HẾT THỜI GIAN chờ: chưa rõ server đã xử lý hay chưa"
+		fmt.Printf("Lỗi xác thực (code=%s): %s\n", authErr.Code, authErr.Message)
+	case errors.As(err, &apiErr):
+		fmt.Printf("Server từ chối: code=%s status=%d: %s\n", apiErr.Code, apiErr.StatusCode, apiErr.Message)
 	default:
-		return "lỗi khác: " + err.Error()
+		fmt.Printf("%s: %v\n", errType, err)
 	}
-}
 
-// describeServerCode đổi mã lỗi dạng chuỗi của API sang ssisdk.ServerErrorCode nếu SDK biết mã đó.
-func describeServerCode(code string) string {
-	n, err := strconv.Atoi(strings.TrimSpace(code))
-	if err != nil {
-		return "không phải mã số"
-	}
-	sc, ok := ssisdk.LookupServerErrorCode(n)
-	if !ok || !sc.IsKnown() {
-		return fmt.Sprintf("mã %d chưa có trong SDK", n)
-	}
-	return fmt.Sprintf("ServerErrorCode %d (đã biết)", int(sc))
-}
-
-// retryOnRateLimit gọi fn tối đa maxAttempts lần; chỉ retry khi gặp RateLimitError và chờ đúng
-// RetryAfterMs (mặc định 1000 ms nếu server không nói). Lỗi khác trả về ngay.
-func retryOnRateLimit(maxAttempts int, fn func() error) error {
-	var err error
-	for i := 1; i <= maxAttempts; i++ {
-		if err = fn(); err == nil {
-			return nil
-		}
-		var rl *ssisdk.RateLimitError
-		if !errors.As(err, &rl) || i == maxAttempts {
-			return err
-		}
-		waitMs := 1000
-		if rl.RetryAfterMs != nil {
-			waitMs = *rl.RetryAfterMs
-		}
-		fmt.Printf("  Lần %d bị rate limit, chờ %d ms...\n", i, waitMs)
-		time.Sleep(time.Duration(waitMs) * time.Millisecond)
-	}
-	return err
+	// --- Response Summary ---
+	fmt.Println("\n[Response] master_count|error_type")
+	fmt.Printf("%d|%s\n", masterCount, errType)
 }
 
 type appConfig struct {
@@ -251,14 +127,6 @@ func mustHave(field, value string) {
 	if value == "" || strings.HasPrefix(value, "YOUR_") {
 		log.Fatalf("Thiếu cấu hình %q trong config.json", field)
 	}
-}
-
-// maskAccount che số tài khoản khi in ra màn hình/log: giữ 2 ký tự đầu và 2 ký tự cuối.
-func maskAccount(acc string) string {
-	if len(acc) <= 4 {
-		return "****"
-	}
-	return acc[:2] + strings.Repeat("*", len(acc)-4) + acc[len(acc)-2:]
 }
 
 // ── Token cache helper ──────────────────────────────────────────────────────

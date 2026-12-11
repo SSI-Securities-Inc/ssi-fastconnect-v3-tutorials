@@ -1,137 +1,52 @@
 """
-Sample 18 — Xử lý lỗi đúng cách (SDK 3.3.0)
-==============================================
-Cách bắt và phản ứng với từng loại exception của SDK. Phần A và B chạy OFFLINE (không gọi mạng);
-phần C gọi API đọc dữ liệu thật (không đặt lệnh).
+Sample 18 — Bắt lỗi SDK và đọc retry_after_ms khi gọi API đọc
+===============================================================
+Bắt đúng loại lỗi của SDK, đọc retry_after_ms khi bị rate limit. Chỉ gọi API đọc (market data).
 
-Phân cấp exception (bắt CON trước, CHA sau):
-  SSIError                      message, code, status_code, response_body, headers
-   ├─ AuthenticationError
-   │    ├─ SmartOTPPendingError     chưa bấm APPROVE trên app (HTTP 202 / 401114)
-   │    ├─ SmartOTPRejectedError    bị từ chối / hết hạn / transaction lạ → xin OTP mới
-   │    └─ ReauthenticationRequired không refresh được phiên → xác thực lại bằng OTP mới
-   ├─ APIError                     code = mã lỗi server (vd "400210") hoặc status HTTP dạng chuỗi
-   │    └─ DuplicateRequestError    HTTP 409, clientRequestId/batchRequestId đã dùng trong ngày
-   ├─ RateLimitError               retry_after_ms (mili-giây), limit, remaining
-   ├─ ValidationError              dữ liệu sai, bị chặn ngay phía client (chưa gửi request)
-   └─ WebSocketError
-        └─ TradingWSError          status, error_code, server_message (xem sample 17)
+Luồng:
+  1. Gọi một API đọc hợp lệ (master data)
+  2. Gọi API đọc với tham số sai để thấy lỗi bị SDK chặn tại client
+  3. Bắt lỗi theo thứ tự: lớp con trước, lớp cha sau
+  4. Chỉ in message / code / status, không in headers, body, config, token
 
-Quy tắc:
-  - Mọi thời gian ở SDK 3.3.0 là mili-giây, tên có hậu tố *_ms. Tên cũ (timeout, retry_delay,
-    poll_interval, interval...) báo TypeError.
-  - SDK chỉ tự retry request GET. Lệnh đặt/hủy (POST/DELETE) KHÔNG tự retry: gặp lỗi mạng hãy tra sổ
-    lệnh trước, đừng gửi lại mù quáng. DuplicateRequestError nghĩa là lệnh gốc có thể đang nằm trên sàn.
-  - APIError.code có thể là chuỗi hoặc số: so sánh qua ServerErrorCode.from_value(code)
-    (trả None với mã lạ, không raise).
-  - KHÔNG in e.headers / e.response_body / config: có thể chứa thông tin nhạy cảm (token, tài khoản).
-    Chỉ in message, code, status_code.
+Lưu ý:
+  - SDK tự chờ Retry-After và thử lại GET tối đa 3 lần (<= 30 giây mỗi lần). RateLimitError tới
+    được code bạn nghĩa là SDK đã bỏ cuộc: đọc retry_after_ms, chờ rồi chạy lại.
+  - Lệnh đặt/hủy không bao giờ được SDK tự retry. DuplicateRequestError (409, con của APIError):
+    lệnh gốc có thể đang nằm trên sàn, tra sổ lệnh, đừng gửi lại.
+  - ForbiddenError (403, con của AuthenticationError, cần SDK >= 3.4.2): token còn hạn nhưng
+    thiếu scope, không cần OTP mới. Đặt nhánh này TRƯỚC AuthenticationError.
 """
 
-import dataclasses
-import time
-
 from ssi_sdk import Auth, Data
-from ssi_sdk.enums import ServerErrorCode
 from ssi_sdk.exceptions import (
-    APIError,
-    AuthenticationError,
-    DuplicateRequestError,
-    RateLimitError,
-    ReauthenticationRequired,
-    SmartOTPPendingError,
-    SmartOTPRejectedError,
-    SSIError,
-    ValidationError,
+    APIError, AuthenticationError, ForbiddenError, RateLimitError, SSIError, ValidationError,
 )
 from auth_helper import ensure_auth
-from config import config, OTP
+from config import config
 
-MAX_ATTEMPTS = 3
-MAX_WAIT_MS = 10_000
-
-
-def explain(e: Exception) -> str:
-    """Trả về hướng xử lý cho một exception. Thứ tự except: con trước, cha sau."""
-    try:
-        raise e
-    except RateLimitError as err:
-        return (f"Chạm rate limit (limit={err.limit}, remaining={err.remaining}). "
-                f"Đợi {err.retry_after_ms} ms rồi gọi lại (chỉ với request đọc).")
-    except DuplicateRequestError as err:  # phải đứng TRƯỚC APIError
-        return f"409 trùng id ({err.message}). Lệnh gốc có thể đã nằm trên sàn: tra sổ lệnh, KHÔNG gửi lại."
-    except ValidationError as err:
-        return f"Dữ liệu không hợp lệ, chưa gửi request: {err.message}. Sửa input rồi chạy lại."
-    except APIError as err:
-        known = ServerErrorCode.from_value(err.code)
-        name = known.name if known else "mã chưa có trong SDK"
-        return f"Server từ chối: code={err.code} ({name}) status={err.status_code}: {err.message}"
-    except SmartOTPPendingError:  # các lớp con của AuthenticationError đứng TRƯỚC lớp cha
-        return "Chưa bấm APPROVE trên app SSI iBoard: bấm APPROVE rồi chờ tiếp, hoặc tăng số lần poll."
-    except SmartOTPRejectedError as err:
-        return f"Smart OTP bị từ chối/hết hạn ({err.message}): yêu cầu OTP mới."
-    except ReauthenticationRequired:
-        return "Không refresh được phiên: xác thực lại bằng OTP mới."
-    except AuthenticationError as err:
-        return f"Lỗi xác thực: {err.message}"
-    except SSIError as err:
-        return f"Lỗi SDK khác ({type(err).__name__}): {err.message}"
-
-
-def call_with_retry(fn, *args, **kwargs):
-    """Gọi request ĐỌC, tôn trọng retry_after_ms khi bị rate limit. KHÔNG dùng cho đặt/hủy lệnh."""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        try:
-            return fn(*args, **kwargs)
-        except RateLimitError as e:
-            if attempt == MAX_ATTEMPTS:
-                raise
-            wait_ms = min(e.retry_after_ms or config.retry_delay_ms, MAX_WAIT_MS)
-            print(f"  Rate limit, đợi {wait_ms:.0f} ms (lần {attempt}/{MAX_ATTEMPTS})...")
-            time.sleep(wait_ms / 1000)
-
-
-# --- Phần A (offline): cấu hình theo *_ms ---
-print("--- A. Cấu hình theo mili-giây ---")
-print(f"timeout_ms={config.timeout_ms} retry_delay_ms={config.retry_delay_ms} "
-      f"otp_poll_interval_ms={config.otp_poll_interval_ms} otp_poll_max_wait_ms={config.otp_poll_max_wait_ms}")
-try:
-    dataclasses.replace(config, timeout=5)  # tên cũ không còn
-except TypeError as e:
-    print(f"Tên cũ 'timeout' bị từ chối đúng như mong đợi: {e}")
-
-# --- Phần B (offline): từng loại lỗi dùng exception giả ---
-print("\n--- B. Hướng xử lý từng loại lỗi (exception giả, không gọi mạng) ---")
-samples = [
-    RateLimitError("Too many requests", retry_after_ms=1500, limit=10, remaining=0),
-    ValidationError("price phải > 0"),
-    DuplicateRequestError("clientRequestId đã dùng", code="409", status_code=409),
-    APIError("Timeframe không hỗ trợ", code="400210", status_code=400),
-    APIError("Mã lỗi lạ", code="999999", status_code=400),
-    SmartOTPPendingError("chưa approve"),
-    SmartOTPRejectedError("transaction hết hạn"),
-    ReauthenticationRequired("refresh token bị thu hồi"),
-]
-for exc in samples:
-    print(f"- {type(exc).__name__}: {explain(exc)}")
-
-# --- Phần C (thật, chỉ đọc): xác thực + gọi API + bắt lỗi ---
-print("\n--- C. Gọi API thật (chỉ đọc) ---")
 with Auth(config) as auth:
-    try:
-        ensure_auth(auth, otp=OTP)
-    except (SmartOTPPendingError, SmartOTPRejectedError, ReauthenticationRequired, AuthenticationError) as e:
-        raise SystemExit(f"Xác thực thất bại: {explain(e)}")
+    ensure_auth(auth)
 
     with Data(auth) as data:
         try:
-            rows = call_with_retry(data.market_data.get_master_data)
-            print(f"get_master_data: {len(rows)} mã")
-        except SSIError as e:
-            print(f"get_master_data lỗi: {explain(e)}")
+            # --- Bước 1: Gọi API đọc hợp lệ ---
+            rows = data.market_data.get_master_data()
+            print(f"Master data: {len(rows)} mã")
 
-        # Nến tuần/tháng không hỗ trợ: lỗi ValidationError ngay phía client
-        try:
-            data.market_data.get_ohlc_1week_historical("SSI", "2026/01/01 00:00:00", "2026/03/27 23:59:59")
+            # --- Bước 2: language ngoài "vn"/"en" -> SDK từ chối tại client, chưa gửi request ---
+            data.market_data.get_corporate_actions(language="xx")
+        # --- Bước 3: Bắt lỗi, lớp con trước lớp cha ---
+        except RateLimitError as e:
+            wait = e.retry_after_ms if e.retry_after_ms is not None else "không rõ"
+            print(f"Rate limit (HTTP 429): đợi {wait} ms rồi chạy lại")
+        except ValidationError as e:
+            print(f"ValidationError (chưa gửi request): {e.message}")
+        except ForbiddenError as e:  # con của AuthenticationError nên phải đứng trước nó
+            print(f"403 thiếu quyền/scope (code={e.code}): {e.message}; không cần OTP mới")
+        except AuthenticationError as e:
+            print(f"Lỗi xác thực (code={e.code}): {e.message}")
+        except APIError as e:
+            print(f"Server từ chối: code={e.code} status={e.status_code}: {e.message}")
         except SSIError as e:
-            print(f"get_ohlc_1week_historical: {explain(e)}")
+            print(f"{type(e).__name__}: {e.message}")

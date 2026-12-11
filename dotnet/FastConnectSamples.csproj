@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\sdk\ssi-sdk-dotnet\src\SsiSdk\SsiSdk.csproj" />
+    <PackageReference Include="SSIDeveloper.FastConnect.Sdk" Version="3.4.2" />
   </ItemGroup>
 
 </Project>
