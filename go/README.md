@@ -10,6 +10,14 @@ Các file sample trong thư mục Go tự động đọc cấu hình từ `../co
    ```
 2. Điền các thông số kết nối API (`client_id`, `api_key`, `api_secret`, `private_key`, `equity_account`, `otp`) vào `config.json`.
 
+## Cài đặt SDK (pin 3.4.2)
+
+```bash
+go get github.com/SSI-Securities-Inc/ssi-sdk-go/v3@v3.4.2
+```
+
+`go/go.mod` ghi `require .../v3 v3.4.2` nhưng vẫn giữ dòng `replace` trỏ tới thư mục SDK local (`../../sdk/ssi-sdk-go`; sửa đường dẫn cho đúng máy bạn), nên bản thực sự được build là SDK local; pin này là danh nghĩa. Muốn dùng bản v3.4.2 từ module proxy: bỏ dòng `replace` rồi chạy `go mod tidy` (cần mạng; `go.sum` sẽ được sinh lại). Bản 3.4.2 chưa được kiểm với server SSI thật (sample 21 và 22 gọi API thật, chưa có lần chạy thật trong repo này).
+
 ## Hướng dẫn chạy từng Sample
 
 ```bash
@@ -60,17 +68,31 @@ go run sample_14_batch_orders.go
 # Sample 15 — Positions & PPMMR (T0/T1/T2, chỉ đọc)
 go run sample_15_positions_ppmmr.go
 
-# Sample 16 — Streaming nâng cao (board, index, sự kiện kết nối, ListSubscription)
+# Sample 16 — Quản lý subscription (board HNX, index VN30, ListSubscription; không cần OTP/tài khoản)
 go run sample_16_streaming_advanced.go
 
 # Sample 17 — Trading WebSocket (GỬI LỆNH THẬT, hỏi xác nhận YES)
 go run sample_17_trading_ws.go
 
-# Sample 18 — Xử lý lỗi (rate limit, Smart OTP, validation, ServerErrorCode)
+# Sample 18 — Bắt lỗi SDK, đọc RetryAfterMs (chỉ gọi API đọc, không đặt lệnh)
 go run sample_18_error_handling.go
 
 # Sample 19 — Sự kiện doanh nghiệp (cổ tức, cổ phiếu thưởng, quyền mua; chỉ đọc)
 go run sample_19_corporate_actions.go
+
+# --- Sample 20-23 (SDK >= 3.4.2) ---
+
+# Sample 20 — Chữ ký trading WebSocket và lỗi 401006/401008/401013 (không mạng, không cần config.json, không kết nối, không ký, không đặt lệnh)
+go run sample_20_trading_ws_signature.go
+
+# Sample 21 — Tải file OHLC Parquet vào thư mục tạm (API thật, cần config.json)
+go run sample_21_ohlc_file_download.go
+
+# Sample 22 — SubscribeOrderEventsWithAck (Trading WS thật, chỉ đọc, cần config.json)
+go run sample_22_subscribe_with_ack.go
+
+# Sample 23 — Topic filter dạng danh sách mã (stream.BuildTopic / BuildTopics; hàm thuần, không mạng)
+go run sample_23_topic_filter_list.go
 ```
 
 Lưu ý:
@@ -79,3 +101,25 @@ Lưu ý:
 - Sample 17 dùng package `tradingws` (`github.com/SSI-Securities-Inc/ssi-sdk-go/v3/tradingws`).
 - Mọi thời gian trong SDK 3.3.0 tính bằng mili-giây (`*Ms`), ví dụ `Stream.Wait(&timeoutMs)`.
 - Các sample thiếu `client_id`, `api_key`, `api_secret` sẽ dừng ngay, không có giá trị mặc định.
+
+## Sample 20-23: cập nhật SDK 3.4.2
+
+Yêu cầu SDK `3.4.2` trở lên (xem mục Cài đặt SDK ở đầu file).
+
+| Sample | Nội dung | Mạng / `config.json` |
+|---|---|---|
+| 20 | Chữ ký trading WebSocket: `tradingws.Unwrap`, `WithSignatureEncoding`, lỗi 401006/401008/401013 (frame giả) | không / không |
+| 21 | Tải file OHLC Parquet: `market.DownloadOHLCByDate` / `DownloadOHLCDailyHistory` vào `os.TempDir()/ssi_ohlc` (không tự xóa); chưa kiểm với server thật | có / có |
+| 22 | `SubscribeOrderEventsWithAck` trên Trading WS thật, chỉ đọc, không đặt lệnh; cần `equity_account` và token có scope trading WS; chưa kiểm với server thật | có / có |
+| 23 | `stream.BuildTopic` / `BuildTopics` với danh sách mã nối bằng `-` (tối đa 100 mã khác nhau), `@*`; hàm thuần | không / không |
+
+- Mỗi sample là một file `package main` riêng: chạy từng file bằng `go run <file>`; không dùng `go run .`, `go build ./...` hay `go vet ./...` cho cả thư mục (sẽ báo `main redeclared`).
+- Sample 20 không kết nối, không ký, không dùng `private_key`. Luồng đặt lệnh qua trading WebSocket (có hỏi xác nhận `YES`) nằm ở sample 17.
+
+Những thay đổi hành vi của SDK 3.4.2 cần chú ý khi nâng cấp:
+
+- GET tự retry mặc định 3 lần với `ssi.NewConfig`. `Config{...}` viết tay (không qua `NewConfig`) có `MaxGetRetries = 0`, tức là tắt retry. Xấu nhất một GET mất 4 lần gọi và tối đa 15 giây chờ; cần timeout ngắn thì đặt `MaxGetRetries = 0`.
+- HTTP 403 trên REST và stream là `*ssisdk.ForbiddenError`. Dùng `errors.As`; ép kiểu thường `err.(*ssisdk.AuthenticationError)` hay `case *ssisdk.AuthenticationError` trong type switch không còn khớp 403. Kiểm `*SmartOTPRejectedError` và `*ForbiddenError` trước `*AuthenticationError`.
+- Hàm danh sách của `market.Service` trả `*APIError` khi body có `code` khác 200/204, kể cả khi có `data`.
+- Chữ ký trading WebSocket mặc định (`auto`) ký hex và không tự gửi lại bằng kiểu khác khi bị từ chối (401006/401008/401013). API key đăng ký chữ ký base64 phải đặt `tradingws.WithSignatureEncoding(tradingws.EncodingBase64)`.
+- Tài liệu của SDK ghi các hành vi mới này chưa được kiểm với server thật: hãy chạy hồi quy trên UAT trước khi dùng production.

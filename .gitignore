@@ -287,3 +287,5 @@ TEST.md
 tests/
 config.json
 token_cache.json
+# Shared token file (do not commit)
+shared_token.json

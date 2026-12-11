@@ -28,5 +28,9 @@ await (sampleId switch
     "17" => Sample17TradingWs.RunAsync(),
     "18" => Sample18ErrorHandling.RunAsync(),
     "19" => Sample19CorporateActions.RunAsync(),
-    _ => throw new ArgumentException($"Sample '{sampleId}' khong ton tai. Dung 01-19."),
+    "20" => Sample20TradingWsSignature.RunAsync(),
+    "21" => Sample21OhlcFileDownload.RunAsync(),
+    "22" => Sample22SubscribeWithAck.RunAsync(),
+    "23" => Sample23TopicFilterList.RunAsync(),
+    _ => throw new ArgumentException($"Sample '{sampleId}' khong ton tai. Dung 01-23."),
 });

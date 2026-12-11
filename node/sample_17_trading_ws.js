@@ -1,25 +1,20 @@
 /**
- * Sample 17 — Trading WebSocket
- * ============================
- * Dat lenh, huy lenh va truy van tai khoan qua WebSocket `/ws/v3/trading` thay vi REST.
+ * Sample 17 — Trading WebSocket: dat roi huy 1 lenh LO, xem vi the va so lenh
+ * =============================================================================
+ * Mac dinh CHI DOC (ket noi, query vi the + so lenh). De gui lenh THAT:
  *
- * Mac dinh sample CHI DOC (ket noi, subscribe, truy van — khong gui lenh). Trading / Stream khong
- * tu ket noi toi trading WebSocket; goi tradingWs(auth) tuong minh. De gui lenh that:
+ *   TRADING_WS_PLACE=1   dat 1 lenh MUA 100 SSI LO tai GIA SAN, 2 giay sau huy (LENH THAT)
  *
- *   TRADING_WS_PLACE=1   dat 1 lenh MUA LO tai GIA SAN roi huy ngay (LENH THAT)
+ * Token can scope tradingws:order:post / :delete, tradingws:position:get, tradingws:orderBook:get
+ * (thieu scope: server tra 403). Trading / Stream khong tu ket noi, goi tradingWs(auth) tuong minh.
  *
  * Luong:
- *   1. Ket noi tradingWs(auth) (can token trading -> OTP lan dau)
- *   2. onEvent: nhan su kien khong gan voi lenh nao (order / portfolio / pong)
- *   3. subscribeOrderEvents / subscribePortfolioEvents theo MOT tai khoan (khong wildcard / danh sach)
- *   4. Truy van: queryPosition, queryAccountBalance, queryMaxBuySell, queryPpmmrAccount, queryOrderBook
- *   5. (TRADING_WS_PLACE=1) placeOrder -> ack PD; ket qua that den qua su kien order; cancelOrder
- *   6. Rate limit: doc ws.client.rateLimit sau moi lenh; SDK tu cho khi `remaining` = 0
- *      (toi da maxRateLimitWaitMs); loi tu server la TradingWSError (status / errorCode / serverMessage)
- *   7. unsubscribeAllEvents, close
- *
- * Luu y: lenh doi trang thai duoc ky bang private key nhu REST; khong bao gio retry khi timeout —
- * neu mat ack, kiem tra su kien order / queryOrderBook truoc khi gui lai.
+ *   1. (TRADING_WS_PLACE=1) lay gia san SSI tu master data
+ *   2. Ket noi tradingWs(auth)
+ *   3. placeOrder -> ack PD, cho 2 giay, cancelOrder
+ *   4. queryPosition, queryOrderBook (chi in status va so phan tu)
+ * Ack PD la dang cho xu ly; ket qua that xem so lenh hoac su kien lenh (sample 11).
+ * Khong tu gui lai khi loi / timeout: kiem tra so lenh truoc.
  */
 
 import { Auth, Data, OrderSide, OrderType, tradingWs, TradingWSError } from '@ssi.developer/ssi-sdk';
@@ -29,105 +24,62 @@ import { ensureAuth } from './auth_helper.js';
 assertConfigured({ trading: true });
 
 const SYMBOL = 'SSI';
-const QUANTITY = 100;
-
-// In ket qua gon, che so tai khoan; cat bot de khong tran man hinh
-const show = (value, max = 500) => {
-  const text = JSON.stringify(value) ?? 'undefined';
-  const masked = text.split(ACCOUNT_NO).join(maskAccount(ACCOUNT_NO));
-  return masked.length > max ? `${masked.slice(0, max)}...` : masked;
-};
-const showRate = (ws) => `rateLimit: ${show(ws.client.rateLimit, 200)}`;
-
-function describeWsError(err) {
-  if (err instanceof TradingWSError) {
-    return `TradingWSError status=${err.status} code=${err.errorCode} msg=${err.serverMessage}`;
-  }
-  return `${err.name}: ${err.message}`;
-}
+const ymd = (d) => `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+const size = (result) => Object.keys(result ?? {}).length; // so phan tu / so khoa, khong in noi dung
+let place = process.env.TRADING_WS_PLACE === '1';
 
 const auth = new Auth(config);
 await ensureAuth(auth, OTP);
 
-console.log('Dang ket noi trading WebSocket...');
-let ws;
-try {
-  ws = await tradingWs(auth); // doc Config.tradingWsUrl; timeout yeu cau mac dinh = Config.timeoutMs
-} catch (err) {
-  console.log(`Khong ket noi duoc: ${describeWsError(err)}`);
-  console.log('Kiem tra token co scope tradingws:* va Config.tradingWsUrl; hoac dung REST (sample_06...).');
-  process.exit(1);
+// --- Buoc 1: Gia san (dat lenh nam cho, xa thi truong) ---
+let floorPrice;
+if (place) {
+  const info = (await new Data(auth).marketData.getMasterData()).find((m) => m.symbol === SYMBOL);
+  if (info && info.floor > 0) {
+    floorPrice = String(info.floor);
+    console.log(`Gia san ${SYMBOL}: ${floorPrice}`);
+  } else {
+    console.log(`Khong co gia san cua ${SYMBOL}, bo qua buoc dat lenh.`);
+    place = false;
+  }
 }
-console.log(`Da ket noi. Tai khoan: ${maskAccount(ACCOUNT_NO)}`);
 
-// --- Buoc 2: Su kien khong gan voi lenh nao ---
-ws.client.onEvent = (frame) => {
-  const kind = frame.topic ?? frame.method ?? frame.event ?? 'frame';
-  console.log(`  [EVENT] ${kind} | ${show(frame, 300)}`);
-};
+// --- Buoc 2: Ket noi ---
+const ws = await tradingWs(auth);
+console.log(`Da ket noi trading WebSocket, tai khoan ${maskAccount(ACCOUNT_NO)}`);
 
 try {
-  // --- Buoc 3: Subscribe su kien theo tai khoan ---
-  await ws.subscribeOrderEvents(ACCOUNT_NO);
-  await ws.subscribePortfolioEvents(ACCOUNT_NO);
-  console.log('Da subscribe order + portfolio events.');
+  if (place) {
+    // --- Buoc 3: Dat lenh LO mua tai gia san, cho 2 giay roi huy ---
+    const clientRequestId = `w${Date.now().toString(36)}`; // <= 20 ky tu
+    const ack = await ws.placeOrder(ACCOUNT_NO, SYMBOL, OrderSide.BUY, 100, floorPrice, OrderType.LO, clientRequestId);
+    console.log(`Ack dat lenh: orderId ${ack.orderId || '-'} | status ${ack.status}`);
 
-  // --- Buoc 4: Truy van ---
-  console.log('\n--- query.position ---');
-  const pos = await ws.queryPosition(ACCOUNT_NO, true);
-  console.log(`  status ${pos.status} | ${show(pos.result)} | ${showRate(ws)}`);
-
-  console.log('\n--- query.accountBalance ---');
-  const bal = await ws.queryAccountBalance(ACCOUNT_NO);
-  console.log(`  status ${bal.status} | ${show(bal.result)}`);
-
-  console.log('\n--- query.maxBuySell (gia tham chieu cua server) ---');
-  const max = await ws.queryMaxBuySell(ACCOUNT_NO, SYMBOL);
-  console.log(`  status ${max.status} | ${show(max.result)}`);
-
-  console.log('\n--- query.ppmmrAccount ---');
-  const ppmmr = await ws.queryPpmmrAccount(ACCOUNT_NO);
-  console.log(`  status ${ppmmr.status} | ${show(ppmmr.result, 300)}`);
-
-  console.log('\n--- query.orderBook (so lenh, trang 1) ---');
-  const book = await ws.queryOrderBook(ACCOUNT_NO, { pageIndex: 1, pageSize: 10 });
-  console.log(`  status ${book.status} | ${show(book.result, 400)}`);
-
-  // --- Buoc 5: Dat / huy lenh (chi khi TRADING_WS_PLACE=1) ---
-  if (process.env.TRADING_WS_PLACE === '1') {
-    const data = new Data(auth);
-    const info = (await data.marketData.getMasterData()).find((m) => m.symbol === SYMBOL);
-    if (!info || !(info.floor > 0)) {
-      console.log(`\nKhong co gia san cua ${SYMBOL} — bo qua buoc dat lenh.`);
-    } else {
-      const floorPrice = String(info.floor);
-      const clientRequestId = `w${Date.now().toString(36)}`; // <= 20 ky tu
-      console.log(`\n--- order.place: MUA ${SYMBOL} x ${QUANTITY} @ ${floorPrice} (LO) ---`);
-      const ack = await ws.placeOrder(ACCOUNT_NO, SYMBOL, OrderSide.BUY, QUANTITY, floorPrice, OrderType.LO, clientRequestId);
-      console.log(`  Ack: orderId ${ack.orderId || '-'} | status ${ack.status} | ${showRate(ws)}`);
-      console.log('  (ket qua that cua lenh den qua su kien [EVENT] phia tren)');
-
-      if (ack.orderId) {
-        console.log('\n--- order.cancel ---');
-        const cancelled = await ws.cancelOrder(ACCOUNT_NO, ack.orderId);
-        console.log(`  Huy: status ${cancelled.status} | clientCancelId ${cancelled.clientCancelId || '-'}`);
-      }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (ack.orderId) {
+      const cancelled = await ws.cancelOrder(ACCOUNT_NO, ack.orderId);
+      console.log(`Ack huy lenh: status ${cancelled.status}`);
     }
   } else {
-    console.log('\n(Bo qua dat/huy lenh. Dat TRADING_WS_PLACE=1 de gui 1 lenh LO tai gia san roi huy.)');
+    console.log('Bo qua dat/huy lenh (dat TRADING_WS_PLACE=1 de gui 1 lenh LO tai gia san roi huy).');
   }
 
-  // Cho vai giay de nhan su kien con lai
-  await new Promise((resolve) => setTimeout(resolve, 3000));
+  // --- Buoc 4: Vi the va so lenh ---
+  const pos = await ws.queryPosition(ACCOUNT_NO, true);
+  console.log(`Vi the: status ${pos.status}, ${size(pos.result)} phan tu`);
+
+  const today = ymd(new Date()); // fromDate / toDate bat buoc, dang YYYY/MM/DD
+  const book = await ws.queryOrderBook(ACCOUNT_NO, { fromDate: today, toDate: today, symbol: SYMBOL, pageIndex: 1, pageSize: 10 });
+  console.log(`So lenh: status ${book.status}, ${size(book.result)} phan tu`);
 } catch (err) {
-  // 429 / loi tu server la TradingWSError; mat ack (timeout) la WebSocketError — KHONG tu dong gui lai
-  console.log(`\nLoi: ${describeWsError(err)}`);
-  if (err instanceof TradingWSError && err.status === 429) {
-    console.log('  Dang bi gioi han toc do — cho roi thu lai (xem sample_18).');
+  if (err instanceof TradingWSError) {
+    // status: 401 token het han | 403 thieu scope | 429 het quota | 5xx loi server
+    console.log(`Server tu choi: status ${err.status} | errorCode ${err.errorCode} | serverMessage ${err.serverMessage}`);
+  } else {
+    console.log(`Loi: ${err.message}`);
   }
+  if (place) console.log('Lenh la THAT: kiem tra so lenh va huy thu cong neu lenh con mo.');
   process.exitCode = 1;
 } finally {
-  await ws.unsubscribeAllEvents().catch(() => undefined);
-  await ws.close();
-  console.log('\nDa dong trading WebSocket.');
+  await ws.close(); // luon dong socket
 }

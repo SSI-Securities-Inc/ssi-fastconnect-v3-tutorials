@@ -22,10 +22,14 @@
     "sample:16": "node sample_16_streaming_advanced.js",
     "sample:17": "node sample_17_trading_ws.js",
     "sample:18": "node sample_18_error_handling.js",
-    "sample:19": "node sample_19_corporate_actions.js"
+    "sample:19": "node sample_19_corporate_actions.js",
+    "sample:20": "node sample_20_trading_ws_signature.js",
+    "sample:21": "node sample_21_ohlc_file_download.js",
+    "sample:22": "node sample_22_subscribe_with_ack.js",
+    "sample:23": "node sample_23_topic_filter_list.js"
   },
   "dependencies": {
-    "@ssi.developer/ssi-sdk": "file:../../sdk/ssi-sdk-node"
+    "@ssi.developer/ssi-sdk": "3.4.2"
   },
   "engines": {
     "node": ">=18.0.0"

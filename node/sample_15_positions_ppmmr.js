@@ -1,20 +1,17 @@
 /**
- * Sample 15 — Vi the (positions) va suc mua/ban (PPMMR) theo T0 / T1 / T2
- * =========================================================================
- * Chi DOC du lieu, khong gui lenh. Can OTP lan dau (token duoc cache) vi la API tai khoan.
+ * Sample 15 — Vi the (T1/T2 mua & ban) va suc mua PPMMR
+ * =======================================================
+ * Chi DOC du lieu, khong gui lenh.
  *
  * Luong:
- *   1. getEquityPositions: moi ma co so luong ban cho ve T1/T2 (t1SellQuantity, t2SellQuantity) VA
- *      so luong mua cho ve T1/T2 (t1BuyQuantity, t2BuyQuantity — moi trong 3.3.0)
- *   2. getEquityPpmmr: suc mua / ban theo ngay (buyT0/T1/T2, sellT0/T1/T2), ty le ky quy, suc mua
- *   3. getDerivativePositions / getDerivativePpmmr (neu co tai khoan phai sinh)
- *   4. getMaxBuySellAtMarketPrice: so luong mua / ban toi da
+ *   1. getEquityPositions: so luong, ban duoc, KL cho ve T1/T2 (ca mua lan ban)
+ *   2. getEquityPpmmr: suc mua, ty le margin, tien mua/ban T0/T1/T2
+ *   3. getDerivativePositions / getDerivativePpmmr (neu cau hinh derivative_account)
  *
- * Luu y SDK 3.3.0:
- *   - Moi ham tren tra ve `undefined` khi tai khoan khong co phan Equity / Derivative tuong ung.
- *   - Positions Node chi tra danh sach theo ma (khong co dong tong "summary" rieng, khong co truong T0).
- *   - PPMMR: purchasingPower thay cho purchasePower (da deprecated); cac so tien la `number`
- *     phuc vu hien thi — khong dung de tinh toan tien te chinh xac.
+ * Luu y:
+ *   - t1/t2BuyQuantity, t1/t2SellQuantity la KHOI LUONG co phieu cho ve; buyT0/T1/T2,
+ *     sellT0/T1/T2 cua PPMMR la SO TIEN (VND).
+ *   - purchasingPower thay cho purchasePower (deprecated).
  */
 
 import { Auth, Trading } from '@ssi.developer/ssi-sdk';
@@ -24,74 +21,39 @@ import { ensureAuth } from './auth_helper.js';
 assertConfigured({ trading: true });
 
 const vnd = (x) => Number(x).toLocaleString('en-US', { maximumFractionDigits: 0 });
-const hasDerivative = !DERIVATIVE_ACCOUNT_NO.startsWith('<');
-
 const auth = new Auth(config);
 await ensureAuth(auth, OTP);
 const trading = new Trading(auth);
-
-// --- Buoc 1: Vi the co phieu, kem T1/T2 mua & ban ---
+// --- Buoc 1: Vi the co phieu ---
 console.log(`--- 1. Vi the co phieu (${maskAccount(ACCOUNT_NO)}) ---`);
-const positions = await trading.portfolio.getEquityPositions(ACCOUNT_NO);
-if (!positions || positions.length === 0) {
-  console.log('  (chua co vi the co phieu)');
-} else {
-  for (const p of positions) {
-    console.log(
-      `  ${p.symbol.padEnd(6)} | SL: ${p.quantity} | Co the ban: ${p.sellableQuantity} | Gia von: ${vnd(p.costPrice)}\n` +
-      `         Ban cho ve  T1: ${p.t1SellQuantity}  T2: ${p.t2SellQuantity}` +
-      ` | Mua cho ve  T1: ${p.t1BuyQuantity}  T2: ${p.t2BuyQuantity}\n` +
-      `         Dang mua: ${p.buyingQuantity} | Da mua: ${p.boughtQuantity} | ` +
-      `Dang ban: ${p.sellingQuantity} | Da ban: ${p.soldQuantity} | ` +
-      `Phong toa: ${p.blockQuantity} | Cam co: ${p.mortgageQuantity} | Han che: ${p.restrictedQuantity}`,
-    );
-  }
-  const totalT1Buy = positions.reduce((s, p) => s + p.t1BuyQuantity, 0);
-  const totalT2Buy = positions.reduce((s, p) => s + p.t2BuyQuantity, 0);
-  console.log(`  Tong mua cho ve: T1 ${totalT1Buy} | T2 ${totalT2Buy}`);
+const positions = (await trading.portfolio.getEquityPositions(ACCOUNT_NO)) ?? [];
+for (const p of positions) {
+  console.log(
+    `  ${p.symbol.padEnd(6)} SL=${p.quantity} ban duoc=${p.sellableQuantity} gia von=${vnd(p.costPrice)}` +
+    ` | mua T1/T2=${p.t1BuyQuantity}/${p.t2BuyQuantity} | ban T1/T2=${p.t1SellQuantity}/${p.t2SellQuantity}`,
+  );
 }
-
 // --- Buoc 2: PPMMR co phieu ---
 console.log('\n--- 2. PPMMR co phieu ---');
 const ppmmr = await trading.portfolio.getEquityPpmmr(ACCOUNT_NO);
-if (!ppmmr) {
-  console.log('  (tai khoan khong co phan Equity)');
-} else {
-  console.log(`  Suc mua (purchasingPower): ${vnd(ppmmr.purchasingPower)} | EE: ${vnd(ppmmr.ee)} | EE tien mat: ${vnd(ppmmr.eeCash)}`);
-  console.log(`  Ty le ky quy: ${ppmmr.marginRatio} (SSI: ${ppmmr.marginRatioSsi})`);
-  console.log(`  Tien mat: ${vnd(ppmmr.accountBalance)} | Co the rut: ${vnd(ppmmr.withdrawable)} | No: ${vnd(ppmmr.totalDebt)}`);
-  console.log(`  Mua    T0: ${vnd(ppmmr.buyT0)}  T1: ${vnd(ppmmr.buyT1)}  T2: ${vnd(ppmmr.buyT2)}  | Chua khop: ${vnd(ppmmr.buyUnmatched)}`);
-  console.log(`  Ban    T0: ${vnd(ppmmr.sellT0)}  T1: ${vnd(ppmmr.sellT1)}  T2: ${vnd(ppmmr.sellT2)}  | Chua khop: ${vnd(ppmmr.sellUnmatched)}`);
-  console.log(`  Canh bao: call margin ${vnd(ppmmr.callMargin)} | force sell ${vnd(ppmmr.callForceSell)}`);
+if (ppmmr) { // undefined neu tai khoan khong co phan Equity
+  console.log(`  Suc mua (purchasingPower): ${vnd(ppmmr.purchasingPower)} | Ty le margin: ${ppmmr.marginRatio}`);
+  console.log(`  Tien mua T0/T1/T2: ${vnd(ppmmr.buyT0)} / ${vnd(ppmmr.buyT1)} / ${vnd(ppmmr.buyT2)}`);
+  console.log(`  Tien ban T0/T1/T2: ${vnd(ppmmr.sellT0)} / ${vnd(ppmmr.sellT1)} / ${vnd(ppmmr.sellT2)}`);
 }
-
-// --- Buoc 3: Phai sinh (neu cau hinh tai khoan phai sinh) ---
-if (hasDerivative) {
+// --- Buoc 3: Phai sinh (tuy chon) ---
+if (!DERIVATIVE_ACCOUNT_NO.startsWith('<')) {
   console.log(`\n--- 3. Phai sinh (${maskAccount(DERIVATIVE_ACCOUNT_NO)}) ---`);
   const dpos = await trading.portfolio.getDerivativePositions(DERIVATIVE_ACCOUNT_NO);
-  if (!dpos) {
-    console.log('  (tai khoan khong co phan Derivative)');
-  } else {
-    console.log(`  Vi the mo: ${dpos.openPositions.length} | Vi the da dong: ${dpos.closedPositions.length}`);
-    for (const p of dpos.openPositions) {
-      console.log(`  ${p.symbol} | Long: ${p.long} Short: ${p.short} Net: ${p.net} | Floating P/L: ${vnd(p.floatingPl)}`);
-    }
+  console.log(`  Vi the mo: ${dpos?.openPositions.length ?? 0} | dong: ${dpos?.closedPositions.length ?? 0}`);
+  for (const p of dpos?.openPositions ?? []) {
+    console.log(`  ${p.symbol} long=${p.long} short=${p.short} net=${p.net} floating P/L=${vnd(p.floatingPl)}`);
   }
   const dppmmr = await trading.portfolio.getDerivativePpmmr(DERIVATIVE_ACCOUNT_NO);
-  if (dppmmr) {
-    console.log(
-      `  Tien: ${vnd(dppmmr.accountBalance)} | Co the rut: ${vnd(dppmmr.withdrawable)} | ` +
-      `Tong P/L: ${vnd(dppmmr.totalPl)} | Tong tai san: ${vnd(dppmmr.totalAssetSsi)}`,
-    );
-  }
+  if (dppmmr) console.log(`  So du: ${vnd(dppmmr.accountBalance)} | Tong P/L: ${vnd(dppmmr.totalPl)} | Rut duoc: ${vnd(dppmmr.withdrawable)}`);
 } else {
   console.log('\n--- 3. Phai sinh: bo qua (chua cau hinh derivative_account) ---');
 }
-
-// --- Buoc 4: Mua / ban toi da tai gia thi truong ---
-console.log('\n--- 4. Mua/ban toi da SSI tai gia thi truong ---');
-const maxBs = await trading.trading.getMaxBuySellAtMarketPrice(ACCOUNT_NO, 'SSI');
-console.log(
-  `  Mua toi da: ${maxBs.maxBuyQuantity} | Ban toi da: ${maxBs.maxSellQuantity} | ` +
-  `Suc mua: ${maxBs.purchasingPower ?? 'N/A'} | Ty le ky quy: ${maxBs.marginRatio ?? 'N/A'}`,
-);
+// --- Response Summary ---
+console.log('\n[Response] equity_positions|purchasing_power|margin_ratio');
+console.log(`${positions.length}|${ppmmr?.purchasingPower ?? 'N/A'}|${ppmmr?.marginRatio ?? 'N/A'}`);

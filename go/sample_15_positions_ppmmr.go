@@ -1,17 +1,17 @@
 /*
-Sample 15 — Vị thế (positions), PPMMR (sức mua / ký quỹ) và sức mua/bán tối đa
-================================================================================
+Sample 15 — Vị thế (T1/T2 mua & bán) và sức mua PPMMR
+=======================================================
 Chỉ ĐỌC dữ liệu, không gửi lệnh.
 
 Luồng:
- 1. GetEquityPositions: vị thế cổ phiếu, gồm hàng chờ về T+1/T+2 cho cả chiều BÁN
-    (T1SellQuantity/T2SellQuantity) và chiều MUA (T1BuyQuantity/T2BuyQuantity)
- 2. GetEquityPPMMR: sức mua và ký quỹ, gồm tiền mua/bán chờ thanh toán T0/T1/T2
-    (BuyT0/BuyT1/BuyT2, SellT0/SellT1/SellT2), MarginRatio, PurchasingPower
- 3. GetMaxBuySell: khối lượng mua/bán tối đa — MarginRatio và PurchasingPower là con trỏ,
-    nil ở tài khoản phái sinh
- 4. (Tùy chọn) tài khoản phái sinh: GetDerivativePositions và GetDerivativePPMMR
-    nếu config.json có derivative_account
+ 1. GetEquityPositions: số lượng, bán được, KL chờ về T1/T2 (cả mua lẫn bán)
+ 2. GetEquityPPMMR: sức mua, tỷ lệ margin, tiền mua/bán T0/T1/T2
+ 3. GetDerivativePositions / GetDerivativePPMMR (nếu config.json có derivative_account)
+
+Lưu ý:
+  - T1/T2BuyQuantity, T1/T2SellQuantity là KHỐI LƯỢNG cổ phiếu chờ về; BuyT0/T1/T2,
+    SellT0/T1/T2 của PPMMR là SỐ TIỀN (VND).
+  - PurchasingPower thay cho PurchasePower (deprecated).
 */
 package main
 
@@ -36,23 +36,17 @@ func main() {
 	ensureAuth(a, app.OTP)
 
 	t := ssi.NewTrading(a)
-	fmt.Printf("Tài khoản cổ phiếu: %s\n", maskAccount(accountNo))
 
 	// --- Bước 1: Vị thế cổ phiếu ---
-	fmt.Println("\n--- Vị thế cổ phiếu ---")
+	fmt.Printf("\n--- Vị thế cổ phiếu (%s) ---\n", maskAccount(accountNo))
 	positions, err := t.Portfolio.GetEquityPositions(accountNo)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if len(positions) == 0 {
-		fmt.Println("  Tài khoản chưa có vị thế.")
-	}
-	fmt.Printf("  %-8s %10s %10s | %9s %9s | %9s %9s | %10s\n",
-		"Mã", "Tổng KL", "Bán được", "T1 bán", "T2 bán", "T1 mua", "T2 mua", "Giá vốn")
 	for _, p := range positions {
-		fmt.Printf("  %-8s %10d %10d | %9d %9d | %9d %9d | %10.0f\n",
-			p.Symbol, p.Quantity, p.SellableQuantity,
-			p.T1SellQuantity, p.T2SellQuantity, p.T1BuyQuantity, p.T2BuyQuantity, p.CostPrice)
+		fmt.Printf("  %-8s SL=%d bán được=%d giá vốn=%.0f | mua T1/T2=%d/%d | bán T1/T2=%d/%d\n",
+			p.Symbol, p.Quantity, p.SellableQuantity, p.CostPrice,
+			p.T1BuyQuantity, p.T2BuyQuantity, p.T1SellQuantity, p.T2SellQuantity)
 	}
 
 	// --- Bước 2: PPMMR cổ phiếu ---
@@ -61,70 +55,41 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var purchasingPower, marginRatio float64
-	if ppmmr == nil {
-		fmt.Println("  Server không trả PPMMR cổ phiếu cho tài khoản này.")
-	} else {
-		purchasingPower, marginRatio = ppmmr.PurchasingPower, ppmmr.MarginRatio
-		fmt.Printf("  Sức mua (PurchasingPower): %.0f\n", ppmmr.PurchasingPower)
-		fmt.Printf("  Tỷ lệ ký quỹ (MarginRatio): %.2f\n", ppmmr.MarginRatio)
-		fmt.Printf("  Tiền mua chờ thanh toán : T0 %.0f | T1 %.0f | T2 %.0f\n", ppmmr.BuyT0, ppmmr.BuyT1, ppmmr.BuyT2)
-		fmt.Printf("  Tiền bán chờ về         : T0 %.0f | T1 %.0f | T2 %.0f\n", ppmmr.SellT0, ppmmr.SellT1, ppmmr.SellT2)
+	if ppmmr != nil { // nil nếu server không trả phần Equity
+		fmt.Printf("  Sức mua (PurchasingPower): %.0f | Tỷ lệ margin: %.2f\n", ppmmr.PurchasingPower, ppmmr.MarginRatio)
+		fmt.Printf("  Tiền mua T0/T1/T2: %.0f / %.0f / %.0f\n", ppmmr.BuyT0, ppmmr.BuyT1, ppmmr.BuyT2)
+		fmt.Printf("  Tiền bán T0/T1/T2: %.0f / %.0f / %.0f\n", ppmmr.SellT0, ppmmr.SellT1, ppmmr.SellT2)
 	}
 
-	// --- Bước 3: Sức mua/bán tối đa ---
-	symbol := "SSI"
-	if len(positions) > 0 && positions[0].Symbol != "" {
-		symbol = positions[0].Symbol
-	}
-	fmt.Printf("\n--- Mua/bán tối đa %s (giá thị trường) ---\n", symbol)
-	maxBS, err := t.Trading.GetMaxBuySellAtMarketPrice(accountNo, symbol)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("  Mua tối đa: %d | Bán tối đa: %d\n", maxBS.MaxBuyQuantity, maxBS.MaxSellQuantity)
-	if maxBS.PurchasingPower != nil {
-		fmt.Printf("  PurchasingPower: %d\n", *maxBS.PurchasingPower)
-	}
-	if maxBS.MarginRatio != nil {
-		fmt.Printf("  MarginRatio: %s\n", *maxBS.MarginRatio)
-	}
-
-	// --- Bước 4: Tài khoản phái sinh (tùy chọn) ---
-	derivOpen := -1
+	// --- Bước 3: Phái sinh (tùy chọn) ---
 	if app.DerivativeAccount != "" && !strings.HasPrefix(app.DerivativeAccount, "YOUR_") {
-		derivAccount := app.DerivativeAccount
-		fmt.Printf("\n--- Phái sinh %s ---\n", maskAccount(derivAccount))
-		all, err := t.Portfolio.GetDerivativePositions(derivAccount)
+		fmt.Printf("\n--- Phái sinh (%s) ---\n", maskAccount(app.DerivativeAccount))
+		all, err := t.Portfolio.GetDerivativePositions(app.DerivativeAccount)
 		if err != nil {
 			log.Fatal(err)
 		}
-		if all == nil {
-			fmt.Println("  Chưa có vị thế phái sinh.")
-		} else {
-			derivOpen = len(all.OpenPositions)
+		if all != nil {
+			fmt.Printf("  Vị thế mở: %d | đóng: %d\n", len(all.OpenPositions), len(all.ClosedPositions))
 			for _, p := range all.OpenPositions {
-				fmt.Printf("  %s | Long: %d | Short: %d | Net: %d | Lãi/lỗ tạm tính: %.0f\n",
-					p.Symbol, p.Long, p.Short, p.Net, p.FloatingPL)
+				fmt.Printf("  %s long=%d short=%d net=%d floating P/L=%.0f\n", p.Symbol, p.Long, p.Short, p.Net, p.FloatingPL)
 			}
-			fmt.Printf("  Vị thế mở: %d | đã đóng: %d\n", len(all.OpenPositions), len(all.ClosedPositions))
 		}
-		dp, err := t.Portfolio.GetDerivativePPMMR(derivAccount)
+		dp, err := t.Portfolio.GetDerivativePPMMR(app.DerivativeAccount)
 		if err != nil {
 			log.Fatal(err)
 		}
 		if dp != nil {
-			fmt.Printf("  Số dư: %.0f | Floating P/L: %.0f | Trading P/L: %.0f | Rút được: %.0f\n",
-				dp.AccountBalance, dp.FloatingPL, dp.TradingPL, dp.Withdrawable)
+			fmt.Printf("  Số dư: %.0f | Tổng P/L: %.0f | Rút được: %.0f\n", dp.AccountBalance, dp.TotalPL, dp.Withdrawable)
 		}
 	} else {
-		fmt.Println("\n(Bỏ qua phần phái sinh: config.json chưa có derivative_account)")
+		fmt.Println("\n(Bỏ qua phái sinh: config.json chưa có derivative_account)")
 	}
 
 	// --- Response Summary ---
-	fmt.Println("\n[Response] equity_positions|purchasing_power|margin_ratio|max_buy|max_sell|derivative_open")
-	fmt.Printf("%d|%.0f|%.2f|%d|%d|%d\n",
-		len(positions), purchasingPower, marginRatio, maxBS.MaxBuyQuantity, maxBS.MaxSellQuantity, derivOpen)
+	if ppmmr != nil {
+		fmt.Println("\n[Response] equity_positions|purchasing_power|margin_ratio")
+		fmt.Printf("%d|%.0f|%.2f\n", len(positions), ppmmr.PurchasingPower, ppmmr.MarginRatio)
+	}
 }
 
 type appConfig struct {
